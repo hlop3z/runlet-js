@@ -30,10 +30,6 @@ criteria = "safe-to-deploy"
 version = "1.1.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.anstyle]]
-version = "1.0.14"
-criteria = "safe-to-run"
-
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -98,18 +94,6 @@ criteria = "safe-to-deploy"
 version = "0.10.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.clap]]
-version = "4.6.1"
-criteria = "safe-to-run"
-
-[[exemptions.clap_builder]]
-version = "4.6.0"
-criteria = "safe-to-run"
-
-[[exemptions.clap_lex]]
-version = "1.1.0"
-criteria = "safe-to-run"
-
 [[exemptions.cmake]]
 version = "0.1.58"
 criteria = "safe-to-deploy"
@@ -133,14 +117,6 @@ criteria = "safe-to-deploy"
 [[exemptions.cpufeatures]]
 version = "0.2.17"
 criteria = "safe-to-deploy"
-
-[[exemptions.criterion]]
-version = "0.3.5"
-criteria = "safe-to-run"
-
-[[exemptions.criterion-plot]]
-version = "0.4.4"
-criteria = "safe-to-run"
 
 [[exemptions.crossbeam-channel]]
 version = "0.5.4"
@@ -194,15 +170,7 @@ criteria = "safe-to-deploy"
 version = "0.3.32"
 criteria = "safe-to-deploy"
 
-[[exemptions.futures-executor]]
-version = "0.3.32"
-criteria = "safe-to-deploy"
-
 [[exemptions.futures-io]]
-version = "0.3.32"
-criteria = "safe-to-deploy"
-
-[[exemptions.futures-macro]]
 version = "0.3.32"
 criteria = "safe-to-deploy"
 
@@ -225,10 +193,6 @@ criteria = "safe-to-deploy"
 [[exemptions.getrandom]]
 version = "0.3.4"
 criteria = "safe-to-deploy"
-
-[[exemptions.half]]
-version = "2.7.1"
-criteria = "safe-to-run"
 
 [[exemptions.hashbrown]]
 version = "0.15.5"
@@ -309,10 +273,6 @@ criteria = "safe-to-deploy"
 [[exemptions.ipnet]]
 version = "2.12.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.is-terminal]]
-version = "0.4.16"
-criteria = "safe-to-run"
 
 [[exemptions.itoa]]
 version = "1.0.18"
@@ -406,14 +366,6 @@ criteria = "safe-to-deploy"
 version = "0.2.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.opentelemetry]]
-version = "0.28.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.opentelemetry_sdk]]
-version = "0.28.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.parking_lot]]
 version = "0.12.5"
 criteria = "safe-to-deploy"
@@ -485,10 +437,6 @@ criteria = "safe-to-deploy"
 [[exemptions.redox_syscall]]
 version = "0.5.18"
 criteria = "safe-to-deploy"
-
-[[exemptions.regex]]
-version = "1.12.4"
-criteria = "safe-to-run"
 
 [[exemptions.regex-automata]]
 version = "0.3.8"

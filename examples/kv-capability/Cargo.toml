@@ -18,4 +18,4 @@ serde_json.workspace = true
 # Intentionally NOT `[lints] workspace = true`: this is a fork-me example, not shipped code. A
 # real capability author writes their CapabilityDef in their own crate with their own (normal)
 # lints — they never inherit runlet-core's internal restriction gauntlet, so neither does this
-# example. Default lint levels apply, exactly like the `runlet-bench` scaffolding crate.
+# example. Default lint levels apply.

@@ -73,7 +73,7 @@ their own binary. (The former `fabricd` broker, the `runlet-wire` contract crate
 `local_resources` and the per-request `config.io` allowlist were removed on the
 `drop-egress-broker` change.)
 
-**Cargo workspace (two crates + a bench crate):**
+**Cargo workspace (two crates + two `examples/` crates):**
 
 - **`runlet-core`** (`crates/runlet-core/`) — the reusable logic host: the QuickJS engine,
   runtime pool, sandbox, resilience, error taxonomy, capabilities, and the callable
@@ -101,9 +101,9 @@ their own binary. (The former `fabricd` broker, the `runlet-wire` contract crate
   prefix and the internal capability-error wire tag is `__runlet`. **Observability is two signals,
   one transport** (`telemetry.rs`): metrics stay Prometheus **PULL** (`/metrics`) and logs are
   structured **JSON to stdout**. The box **continues a W3C `traceparent` from the gateway or starts
-  its own UUID** and reports the id in `meta.trace_id` and log lines (`handler/telemetry.rs`) —
-  there is **no OTLP export** (the `opentelemetry-otlp`/`tracing-opentelemetry` deps were removed
-  on slim-surface; `cargo tree -i ring` still empty). Trace ids are **log fields / response
+  its own UUID** and reports the id in `meta.trace_id` and log lines (`handler/telemetry.rs`, a
+  small local W3C parser — **no `opentelemetry` crate at all** since `strip-leftovers`) — there is
+  **no OTLP export** (`cargo tree -i ring` still empty). Trace ids are **log fields / response
   metadata, never metric labels** (cardinality). **The box knows nothing about tenants or users**
   (`drop-edge-trust`): the gateway in front owns identity, authz, quota, billing and log
   routing. The box's whole caller-security story is the bearer token (`check_exposure` refuses a

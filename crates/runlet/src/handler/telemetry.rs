@@ -2,19 +2,13 @@
 //! the metrics endpoint, response assembly with the diagnostic `logs` channel, and
 //! capability-latency recording.
 
-use std::sync::LazyLock;
-
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, HeaderName, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response as AxumResponse};
 use tokio::task;
 use tracing::field::Empty;
 use uuid::Uuid;
-
-use opentelemetry::propagation::{Extractor, TextMapPropagator as _};
-use opentelemetry::trace::TraceContextExt as _;
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 
 use runlet_core::engine::{EngineError, ExecOutcome};
 use runlet_core::host::{ExecMetrics, Outcome};
@@ -22,38 +16,50 @@ use runlet_core::metrics::{Capability, Metrics};
 
 use super::{AppState, Meta, RespCfg, engine_error_response, success_response};
 
-/// The W3C trace-context propagator — the adopted (not hand-rolled) `traceparent` parser.
-/// No global propagator or tracer provider is installed: spans are never exported, so the
-/// propagator is used directly, only to *read* the incoming trace context.
-static PROPAGATOR: LazyLock<TraceContextPropagator> =
-    LazyLock::new(TraceContextPropagator::default);
+/// The request header carrying the W3C trace context.
+const TRACEPARENT: &str = "traceparent";
 
-/// Adapts an axum [`HeaderMap`] to the `opentelemetry` crate's [`Extractor`] trait so the
-/// W3C `traceparent`/`tracestate` propagator can read the incoming trace context.
-pub(crate) struct HeaderExtractor<'a>(&'a HeaderMap);
+/// Whether `field` is exactly `len` lowercase hex digits (W3C forbids uppercase).
+fn is_lower_hex(field: &str, len: usize) -> bool {
+    field.len() == len
+        && field
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
 
-impl Extractor for HeaderExtractor<'_> {
-    fn get(&self, key: &str) -> Option<&str> {
-        self.0.get(key).and_then(|value| value.to_str().ok())
-    }
+/// Whether every digit of `field` is `0` (the W3C "invalid" id).
+fn is_all_zero(field: &str) -> bool {
+    field.bytes().all(|byte| byte == b'0')
+}
 
-    fn keys(&self) -> Vec<&str> {
-        self.0.keys().map(HeaderName::as_str).collect()
-    }
+/// Parses a W3C `traceparent` value and returns its trace id when valid, per the observability
+/// spec: `version-traceid-parentid-flags`, lowercase hex of widths 2/32/16/2, version not `ff`,
+/// exactly four fields for version `00` (a later version may append fields), and neither id all
+/// zeros. Unknown flag bits are accepted. `tracestate` is not read.
+fn parse_traceparent(value: &str) -> Option<&str> {
+    let mut fields = value.split('-');
+    let version = fields.next()?;
+    let trace_id = fields.next()?;
+    let parent_id = fields.next()?;
+    let flags = fields.next()?;
+    let has_extra = fields.next().is_some();
+    let version_ok = is_lower_hex(version, 2) && version != "ff" && (version != "00" || !has_extra);
+    let ids_ok = is_lower_hex(trace_id, 32)
+        && is_lower_hex(parent_id, 16)
+        && !is_all_zero(trace_id)
+        && !is_all_zero(parent_id);
+    (version_ok && ids_ok && is_lower_hex(flags, 2)).then_some(trace_id)
 }
 
 /// Resolves the request's correlation trace id: the propagated id when a valid W3C
 /// `traceparent` is present, else a fresh UUID. A malformed or all-zero header degrades
 /// to the fallback silently — correlation never fails a request.
 pub(crate) fn resolve_trace_id(headers: &HeaderMap) -> String {
-    let context = PROPAGATOR.extract(&HeaderExtractor(headers));
-    let span = context.span();
-    let span_context = span.span_context();
-    if span_context.is_valid() {
-        span_context.trace_id().to_string()
-    } else {
-        Uuid::new_v4().to_string()
-    }
+    headers
+        .get(TRACEPARENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_traceparent)
+        .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned)
 }
 
 /// Builds the `/execute` request span and the resolved correlation trace id. The id is
@@ -231,5 +237,65 @@ mod tests {
         let headers = HeaderMap::new();
         let id = resolve_trace_id(&headers);
         assert_eq!(id.len(), 36, "UUID v4 string length, got {id}");
+    }
+
+    /// A well-formed trace id used across the validity cases below.
+    const TID: &str = "4bf92f3577b34da6a3ce929d0e0e4729";
+
+    /// Asserts `traceparent` is rejected: the id falls back to a fresh UUID.
+    fn assert_rejected(traceparent: &str) {
+        let id = resolve_trace_id(&headers_with(traceparent));
+        assert_eq!(
+            id.len(),
+            36,
+            "{traceparent:?} must fall back to a UUID, got {id}"
+        );
+        assert_ne!(id, TID, "{traceparent:?} must not be adopted");
+    }
+
+    /// Uppercase hex in the trace id or parent id is invalid (W3C: lowercase only).
+    #[test]
+    fn uppercase_hex_rejected() {
+        assert_rejected("00-4BF92F3577B34DA6A3CE929D0E0E4729-00f067aa0ba902b7-01");
+        assert_rejected(&format!("00-{TID}-00F067AA0BA902B7-01"));
+    }
+
+    /// An all-zero parent id is invalid even with a good trace id.
+    #[test]
+    fn all_zero_parent_id_rejected() {
+        assert_rejected(&format!("00-{TID}-0000000000000000-01"));
+    }
+
+    /// Version `ff` is forbidden; version `00` allows exactly four fields.
+    #[test]
+    fn bad_version_rejected() {
+        assert_rejected(&format!("ff-{TID}-00f067aa0ba902b7-01"));
+        assert_rejected(&format!("00-{TID}-00f067aa0ba902b7-01-extra"));
+        assert_rejected(&format!("0-{TID}-00f067aa0ba902b7-01"));
+        assert_rejected(&format!("zz-{TID}-00f067aa0ba902b7-01"));
+    }
+
+    /// Every field must have its exact width.
+    #[test]
+    fn wrong_field_lengths_rejected() {
+        assert_rejected("00-4bf92f3577b34da6a3ce929d0e0e472-00f067aa0ba902b7-01");
+        assert_rejected(&format!("00-{TID}-00f067aa0ba902b-01"));
+        assert_rejected(&format!("00-{TID}-00f067aa0ba902b7-1"));
+        assert_rejected(&format!("00-{TID}-00f067aa0ba902b7"));
+        assert_rejected("");
+    }
+
+    /// A future version may carry extra trailing fields; the trace id is still adopted.
+    #[test]
+    fn future_version_with_extra_field_adopted() {
+        let headers = headers_with(&format!("01-{TID}-00f067aa0ba902b7-01-future"));
+        assert_eq!(resolve_trace_id(&headers), TID);
+    }
+
+    /// Unknown trace-flags bits are accepted (W3C: receivers must not reject them).
+    #[test]
+    fn unknown_flags_accepted() {
+        let headers = headers_with(&format!("00-{TID}-00f067aa0ba902b7-ff"));
+        assert_eq!(resolve_trace_id(&headers), TID);
     }
 }
