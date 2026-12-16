@@ -71,8 +71,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # the ADR in `openspec/changes/datetime-value-util/design.md`. `default-features = false` matches
 # chrono's discipline; `filter-by-regex` stays a later config-only tightening if size ever bites.
 chrono-tz = { version = "0.10", default-features = false }
-# S3 SigV4 presigning — pure crypto, no network. Reuses crates already in the
-# tree (sha2/hmac/percent-encoding pulled transitively); `hex` is a tiny addition.
+# `$std.crypto` hashing/HMAC/encoding and the bytecode-cache key — pure crypto, no network.
 hex = "0.4"
 hmac = "0.13"
 sha2 = "0.11"

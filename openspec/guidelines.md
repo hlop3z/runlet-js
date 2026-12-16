@@ -50,13 +50,20 @@ Some concerns are a defect the moment they are hand-written, regardless of score
 - **Cryptography & hashing** — vetted libraries only; never invent ciphers, token signing/verification, or password hashing.
 - **Authentication & authorization** — adopt a mature engine/policy layer; no bespoke session, token, or access-control logic.
 - **Secrets management** — a secret manager or injected env, never a home-grown store.
-- **Observability & telemetry** — emit through OpenTelemetry, not a bespoke tracing/metrics/logging stack. See below.
+- **Observability & telemetry** — emit in standard formats (OpenTelemetry semantics, Prometheus exposition, W3C Trace Context, structured logs), not a bespoke scheme. See below.
 - **Standard-format parsing/serialization** — use the format's mature parser (JSON, YAML, TOML, Protobuf…); don't write your own.
 - **Time, locale, and money** — established libraries; never ad-hoc date math or float currency.
 
 Domain models stay tool-agnostic: instrumentation, auth, and persistence live in the adapter/service layers, never inside entities.
 
 ## Observability model (adopt OpenTelemetry)
+
+> **runlet's resolution:** the box adopts the *standards*, not the OTel SDK — metrics are
+> Prometheus PULL (`/metrics`), logs are structured JSON to stdout, and the W3C `traceparent` is
+> continued (or started) via a small local parser and reported in `meta.trace_id` + log lines.
+> There is no `opentelemetry` crate and no OTLP export (removed on `slim-surface` /
+> `strip-leftovers`); export belongs to the collector/gateway. The model below is the general
+> reference for where and what to instrument.
 
 Telemetry is an **adapter concern**. Application code emits signals through the OpenTelemetry **API**; the **SDK**, exporter, and collector/backend are wired once at the composition root. Libraries depend on the API only (vendor-neutral); the application owns export. Guiding principle: production services should emit telemetry, but application code must not be tightly coupled to telemetry APIs.
 
