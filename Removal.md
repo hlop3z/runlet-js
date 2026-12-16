@@ -37,11 +37,12 @@ the `REMOVED_SECTIONS` boot guard), and anything under `openspec/changes/archive
 | `openspec/config.yaml:5`, `base.d.ts:2` (+ `types.d.ts`), `container/{README.md,tsconfig.json}`, `docs/` (guide, use cases, design docs), code comments, test temp-dir names, `tests/test_simple.py` docstrings, `CLAUDE.md` | Old product name `jsbox` in text nobody types or selects | Renamed to `runlet`; "extracted from jsbox" in `lib.rs` kept as history | `chore/leftover-cleanup-4` |
 | `crates/runlet-core/CONSUMER_NOTES.md` items 3, 4, 6 | Open items said "Today:" without a recheck | 3 and 6 still accurate; 4 marked moot (`LogicHost::new` takes no `Handle` since `drop-egress-broker`) | `chore/leftover-cleanup-4` |
 | `docs/design/diagnostic-logging.md:113` | "nexus owns" the playground UI | "the gateway owns it" | `chore/leftover-cleanup-4` |
+| `deploy/networkpolicy-pool-jsbox.yaml` ingress selectors | `part-of: nexus` / `component: edge` named one specific gateway deployment | Generic `gateway` example labels with a replace-me comment | `chore/leftover-cleanup-4` |
 
 ## Open
 
 | Where | What is stale | Notes |
 |---|---|---|
-| `container/docker-compose.yml` service + container name `jsbox`; `deploy/networkpolicy-pool-jsbox.yaml` file name, policy name `pool-jsbox-edge-only`, pod label `pool: jsbox`, and its `app.kubernetes.io/part-of: nexus` ingress selector; the `JSBOX_URL` env var in `tests/test_simple.py` | Old product name / one specific gateway deployment, in names operators type or select | Deferred: renaming breaks existing deployments and scripts, so do it as its own change with a migration note. |
+| `container/docker-compose.yml` service + container name `jsbox`; `deploy/networkpolicy-pool-jsbox.yaml` file name, policy name `pool-jsbox-edge-only`, pod label `pool: jsbox`; the `JSBOX_URL` env var in `tests/test_simple.py` | Old product name, in names operators type or select | Deferred: renaming breaks existing deployments and scripts, so do it as its own change with a migration note. |
 
 **Won't fix:** `engine.rs` / `handler.rs` named as files in design docs, `docs/security-hardening.md` and a few comments. They were split into `engine/` / `handler/` but the references still name the right module, and the security-hardening list is a dated record.
