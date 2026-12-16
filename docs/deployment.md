@@ -184,7 +184,7 @@ the section — so an upgrade can't silently drop a policy you thought was enfor
 
 `$std.secrets` values are **opaque handles** inside JS — the plaintext never enters the sandbox;
 a script can only ever return the `"[secret:NAME]"` placeholder, never the value (see
-[docs/09-sys.md](09-sys.md)). Supply them in `config.sys`. The request `config` carries no
+[docs/09-std.md](09-std.md)). Supply them in `config.sys`. The request `config` carries no
 driver credentials (they live in the services behind `http`, §5), but `config.sys.secrets`
 does, so terminate TLS in front of runlet and don't log request bodies.
 

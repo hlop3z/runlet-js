@@ -61,7 +61,7 @@ rquickjs = { version = "0.12", features = [
     "loader",
 ] }
 base64 = "0.22"
-# `clock` (⊇ `std` ⊇ `alloc`) — `$sys` needs RFC-3339 formatting + `Utc::now`. Declared
+# `clock` (⊇ `std` ⊇ `alloc`) — `$std` needs RFC-3339 formatting + `Utc::now`. Declared
 # directly so a `--no-default-features` core build (no driver crates) still has them, rather
 # than relying on a driver to enable them transitively.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

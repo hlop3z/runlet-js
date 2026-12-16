@@ -526,7 +526,7 @@ $std.crypto.base64.encode($std.secrets.SIGNING_KEY); // ❌ throws — secrets c
 The plaintext never enters JS — it stays Rust-side and is resolved only by the one-way HMAC
 sink, so a script can only ever return the `"[secret:NAME]"` placeholder. There is **no**
 output scrubber and **no** reveal escape hatch (both evadable/transmit-to-observable). Use
-high-entropy secrets. See [`docs/09-sys.md`](docs/09-sys.md).
+high-entropy secrets. See [`docs/09-std.md`](docs/09-std.md).
 
 ## Configuration
 
