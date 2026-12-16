@@ -1,6 +1,6 @@
 services:
-  jsbox:
-    container_name: jsbox
+  runlet:
+    container_name: runlet
     image: ghcr.io/hlop3z/runlet-js:latest
     ports:
       - "4172:3000"

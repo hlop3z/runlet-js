@@ -1,4 +1,4 @@
-# NetworkPolicy: restrict the runlet backend pool (`pool: jsbox`) to your gateway.
+# NetworkPolicy: restrict the runlet backend pool (`pool: runlet`) to your gateway.
 #
 # The box knows nothing about tenants or users: the gateway in front of it owns identity,
 # authorization, quota and log routing (docs/deployment.md §7). The box's caller-security story is
@@ -13,7 +13,7 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: pool-jsbox-edge-only
+  name: pool-runlet-edge-only
   labels:
     app.kubernetes.io/part-of: runlet
 spec:
@@ -21,7 +21,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: runlet
-      pool: jsbox
+      pool: runlet
   policyTypes:
     - Ingress
   ingress:

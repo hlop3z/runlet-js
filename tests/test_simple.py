@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-BASE_URL = os.environ.get("JSBOX_URL", "http://127.0.0.1:3000")
+BASE_URL = os.environ.get("RUNLET_URL", "http://127.0.0.1:3000")
 
 # Local httpbin clone (`httpbin` service in docker-compose) â€” the HTTP `api` tests run
 # against it so the suite never depends on httpbin.org uptime. go-httpbin echoes
@@ -1122,7 +1122,7 @@ def main():
 
     # The boot-guard test spins up its own dedicated box on a loopback port, so it runs only when
     # this harness owns the local build/run (skipped when pointed at an already-running / remote
-    # server via JSBOX_URL).
+    # server via RUNLET_URL).
     if procs:
         test_removed_config_refused(t)
     else:

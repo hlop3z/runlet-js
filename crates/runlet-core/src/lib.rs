@@ -1,6 +1,6 @@
 //! `runlet-core`: a reusable, sandboxed JavaScript logic host powered by `QuickJS`.
 //!
-//! This crate is the hardened execution core extracted from jsbox: pooled `QuickJS`
+//! This crate is the hardened execution core of runlet: pooled `QuickJS`
 //! runtimes, the sync-JS→async-I/O bridge, wall-clock/memory/stack sandboxing, the
 //! capability-binding pattern, the opaque-secret model, the `{data,error}` envelope, the
 //! error taxonomy, and the 5-tier resilience model. It knows nothing about HTTP or any
