@@ -5,7 +5,8 @@
 The composable extension model for the logic host. A capability is a first-class value —
 `CapabilityDef` (name + JS wrapper + editor type fragment + mandatory trust declaration + backend)
 — registered on the host at construction via a builder, replacing a hard-coded capability list. The
-host routes each capability call through a per-name egress mux (local backend or fallback), enforces
+host routes each capability call through a per-name mux to that capability's in-process backend
+(no fallback egress), enforces
 the sandbox invariants centrally and fail-closed, applies the SSRF guard for script-controlled
 targets, excludes all I/O under the deterministic profile, and generates the editor type surface
 from the registered set. Rationale: `docs/design/composable-core.md`, `CLAUDE.md`.
@@ -13,23 +14,30 @@ from the registered set. Rationale: `docs/design/composable-core.md`, `CLAUDE.md
 ### Requirement: Capability registration at host construction
 
 The logic host SHALL be composed at construction time from a set of capability definitions,
-each carrying a unique name, a JS wrapper surface, an editor type-declaration fragment, and a
-backend implementing the shared egress port. A capability name that was never registered SHALL
-NOT exist in any execution context, regardless of request config.
+each carrying a unique name, a JS wrapper surface, an editor type-declaration fragment, a
+mandatory trust declaration, and a backend implementing the egress port. A capability name that
+was never registered SHALL NOT exist in any execution context. A registered capability SHALL be
+injected into an invocation only when the embedder enables it for that invocation; the request
+body SHALL NOT be able to enable a capability.
 
 #### Scenario: Registered capability is callable
 
-- **WHEN** a host is built with a capability named `db` and a request declares `db` in `config.io`
-- **THEN** the `db` global exists in the handler's context and its calls reach the registered backend
+- **WHEN** a host is built with a capability named `kv` and the embedder enables `kv` for an invocation
+- **THEN** the capability's wrapper exists in the handler's context and its calls reach the registered backend
 
 #### Scenario: Unregistered capability name never appears
 
-- **WHEN** a request's `config.io` names a capability the host was not built with
-- **THEN** the corresponding global is undefined (`typeof x === "undefined"`) and no backend is invoked
+- **WHEN** an invocation enables a capability name the host was not built with
+- **THEN** no corresponding wrapper is injected and no backend is invoked
 
 #### Scenario: Duplicate registration is rejected
 
 - **WHEN** a host is built with two capability definitions sharing one name
+- **THEN** host construction fails with a configuration error before serving any request
+
+#### Scenario: Capability without a backend is rejected
+
+- **WHEN** a host is built with a capability definition that has no backend bound
 - **THEN** host construction fails with a configuration error before serving any request
 
 ### Requirement: Capability-owned editor type surface
@@ -68,23 +76,6 @@ authors cannot opt out of the guard for script-controlled targets.
 
 - **WHEN** a capability declared operator-supplied resolves a logical resource to an internal host from operator config
 - **THEN** the connection is permitted (no SSRF block) — the db/mail trust model
-
-### Requirement: Per-name egress routing with fallback
-
-The host SHALL route each capability call to the backend registered for that capability's
-name. Names without a locally registered backend SHALL route to the configured fallback
-egress (e.g. the broker) when one is wired. A driver-backed call whose name has neither a
-local backend nor a fallback SHALL fail with `EGRESS_UNAVAILABLE`.
-
-#### Scenario: Local and remote backends coexist
-
-- **WHEN** a host registers an in-process backend for `db` and wires a broker fallback, and one request calls `db` and `amq`
-- **THEN** `db` calls are served in-process and `amq` calls are served through the fallback egress
-
-#### Scenario: No backend and no fallback
-
-- **WHEN** a request calls a registered capability whose name has no local backend and no fallback egress is wired
-- **THEN** the call fails with error code `EGRESS_UNAVAILABLE`
 
 ### Requirement: Uniform sandbox invariants for registered capabilities
 
@@ -139,44 +130,28 @@ regardless of request config or registration.
 
 ### Requirement: Built-in capability set
 
-The box SHALL ship exactly three in-engine built-in capabilities: `http` (script-controlled URL,
-SSRF-guarded), `s3` (pure signing), and `io` (operator-named logical egress). It SHALL NOT ship any
-driver-backed capability wrapper (`db`/`mongo`/`mail`/`redis`/`amq`/`auth`). Additional capabilities
-SHALL be **user-composed** via the `CapabilityDef` mechanism, which the framework SHALL continue to
-expose.
+The box SHALL ship exactly two in-engine built-in capabilities: `http` (script-controlled URL,
+SSRF-guarded) and `s3` (signing). It SHALL NOT ship any driver-backed capability wrapper
+(`db`/`mongo`/`mail`/`redis`/`amq`/`auth`) and SHALL NOT ship any out-of-process egress (broker or
+box-direct). `$std.io` SHALL exist only as the in-process channel that registered, enabled
+`CapabilityDef` wrappers route through; the stock server registers none and therefore exposes no
+`$std.io`. Additional capabilities SHALL be user-composed via the `CapabilityDef` mechanism, which
+the framework SHALL continue to expose.
 
-#### Scenario: Only the three primitives are present by default
+#### Scenario: Only the built-ins are present in the stock server
 
-- **WHEN** a request runs under `Profile::Full` with no user-composed capabilities
-- **THEN** only `http`, `s3`, and `io` globals are available; `db`/`mongo`/… are `undefined`
+- **WHEN** a request runs under `Profile::Full` on the stock `runlet` server
+- **THEN** `$std.http` and `$std.s3` are available subject to their config, and `$std.io`, `db`, `mongo`, … are `undefined`
 
 #### Scenario: A user-composed capability is injected like a built-in
 
-- **WHEN** the host is built with `LogicHost::builder(...).capability(def)` and the request names that
-  capability's resource in `config.io`
-- **THEN** the def's wrapper is injected and routes through `$std.io.call` under the same mux invariants
-  (allowlist, metering, deadline, fail-closed) as a built-in
+- **WHEN** the host is built with `LogicHost::builder(...).capability(def)` and the embedder enables that capability for an invocation
+- **THEN** the def's wrapper is injected and routes through `$std.io.call` under the mux invariants (metering, op limit, deadline, trust enforcement, fail-closed)
 
-### Requirement: Three-path capability extension model
+#### Scenario: The request cannot name egress
 
-The framework SHALL support three documented extension paths, selected by trust/infrastructure need:
-(a) reaching a service over the `http` capability (including an allowlisted local service);
-(b) compiling a `CapabilityDef` plus an in-process `Egress` into a consumer's own binary (the
-consumer holds the driver and credentials in its own process); (c) routing `$std.io.call` to an
-out-of-process broker that holds all credentials (the box holds none). Path (c) SHALL additionally
-support a **broker-free** resolution: an operator-declared, co-located loopback endpoint reached
-box-direct (see `tenant-egress`). The framework SHALL NOT require a broker for paths (a), (b), or the
-box-direct variant of (c).
-
-#### Scenario: In-process capability needs no broker
-
-- **WHEN** a consumer builds a host with a `CapabilityDef` backed by an in-process `Egress`
-- **THEN** `$std.io.call` for that capability's name is serviced in-process, with no broker configured
-
-#### Scenario: Broker path keeps the box credential-free
-
-- **WHEN** a request names a resource served by a broker (`io` path)
-- **THEN** the box forwards only the logical name; it holds no backend endpoint or credential
+- **WHEN** an `/execute` request body carries a `config.io` member
+- **THEN** it has no effect on which capabilities are injected, and no out-of-process egress is attempted
 
 ### Requirement: Minimal core build
 
@@ -194,3 +169,36 @@ capabilities). The former per-driver-capability features SHALL NOT exist.
 - **WHEN** a consumer enables a removed feature name (e.g. `db`) on the core crate
 - **THEN** the build fails with an unknown-feature error (registration replaces feature gating)
 
+### Requirement: Per-name capability routing
+
+The host SHALL route each capability call to the backend registered for that capability's name,
+with no fallback egress. A call naming a capability that is not registered or not enabled for the
+invocation SHALL fail with a classified `RESOURCE_NOT_FOUND` capability error before any backend
+is invoked.
+
+#### Scenario: Call reaches its own backend
+
+- **WHEN** a host registers backends for `kv` and `queue`, both enabled, and a handler calls each
+- **THEN** each call is served by the backend registered under its own name
+
+#### Scenario: Unknown name fails before any backend
+
+- **WHEN** a handler calls `$std.io.call('other', …)` for a name that is not registered or not enabled
+- **THEN** the call fails with `RESOURCE_NOT_FOUND` and no backend is invoked
+
+### Requirement: Two-path capability extension model
+
+The framework SHALL support exactly two documented extension paths: (a) reaching a service over the
+`http` capability, including an allowlisted local service; (b) compiling a `CapabilityDef` plus an
+in-process backend into a consumer's own binary, where the consumer holds any driver and credentials
+in its own process. Neither path SHALL require an external broker or sibling repository.
+
+#### Scenario: Local service over http
+
+- **WHEN** an operator names a loopback service (e.g. `localhost:8000`) in `config.http.allowed_hosts` with `debug` off
+- **THEN** a handler reaches it with `$std.http` and no other egress configuration (per the `http` targeted local-service allowlist)
+
+#### Scenario: In-process capability needs no broker
+
+- **WHEN** a consumer builds a host with a `CapabilityDef` bound to an in-process backend
+- **THEN** that capability's calls are serviced in-process with no broker or extra transport configured

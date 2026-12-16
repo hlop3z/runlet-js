@@ -5,7 +5,7 @@
 Per-request, per-tenant usage events — the billing / quota-tuning record. For every executed
 request the box emits one `usage` event attributed to the trusted tenant and plan, carrying the
 usage dimensions already computed in the response `meta` (execution time, per-capability operation
-counts including `fabricd`-drained egress, input sizes, outcome). Events share a versioned envelope
+counts, input sizes, outcome). Events share a versioned envelope
 with a per-event `event_id` dedup key and are emitted non-blocking + fail-open, so a durable,
 billing-grade outbox can be added later without changing the emission sites. Tenant identity lives
 in events, never in metric labels (the cardinality invariant). See `docs/deployment.md`.
@@ -17,7 +17,7 @@ in events, never in metric labels (the cardinality invariant). See `docs/deploym
 The system SHALL emit exactly one `usage`-type event for every request that runs to execution
 (any terminal outcome), attributed to the trusted tenant id and plan. The event SHALL carry the
 per-request usage dimensions the response `meta` already computes — wall-clock execution time,
-per-capability operation counts (including `fabricd`-drained egress), request/response byte sizes,
+per-capability operation counts (the in-engine `http` and `s3` capabilities), request/response byte sizes,
 and the terminal outcome. Usage events SHALL NOT be sampled (every execution is metered).
 
 #### Scenario: Executed request emits a usage event
