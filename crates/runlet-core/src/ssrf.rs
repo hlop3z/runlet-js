@@ -75,49 +75,6 @@ pub(crate) fn is_private_ip(addr: &IpAddr) -> bool {
     }
 }
 
-/// The **inverse** of [`block_private_ip`] — asserts a target is loopback/private (co-located),
-/// used by the box-direct local-egress boot guard (byo-capabilities D8): a box-direct binding may
-/// only point at a co-located service, so a target that is (or resolves to) any **public** address
-/// is rejected. A literal is classified directly; a hostname must resolve and **every** address it
-/// yields must be private (fail-closed — a mixed or unresolved host is rejected).
-///
-/// # Errors
-///
-/// Returns an error if the host is a public literal, resolves to any public address, or does not
-/// resolve at all.
-#[cfg(feature = "http")]
-pub(crate) fn require_private_target(host: &str, port: u16) -> Result<(), String> {
-    if let Ok(addr) = host.parse::<IpAddr>() {
-        return if is_private_ip(&addr) {
-            Ok(())
-        } else {
-            Err(format!(
-                "box-direct target {addr} is a public address; a remote target must go through a broker"
-            ))
-        };
-    }
-    let addrs = (host, port)
-        .to_socket_addrs()
-        .map_err(|err| format!("box-direct target '{host}' did not resolve: {err}"))?;
-    let mut resolved = false;
-    for sock_addr in addrs {
-        resolved = true;
-        if !is_private_ip(&sock_addr.ip()) {
-            return Err(format!(
-                "box-direct target '{host}' resolves to public address {}; a remote target must go through a broker",
-                sock_addr.ip()
-            ));
-        }
-    }
-    if resolved {
-        Ok(())
-    } else {
-        Err(format!(
-            "box-direct target '{host}' did not resolve to any address"
-        ))
-    }
-}
-
 /// Returns `true` for non-public IPv6: loopback, unique-local, link-local, multicast, and any
 /// form embedding a private IPv4 (v4-mapped, v4-compatible, 6to4, NAT64).
 ///

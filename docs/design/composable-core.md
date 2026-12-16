@@ -10,20 +10,20 @@ that change's `design.md`.
 ## The model
 
 - **`CapabilityDef`** (`capability.rs`) — one capability as data: a unique `name`, its JS
-  wrapper source, an editor `.d.ts` fragment, a mandatory `Trust` declaration, and an optional
-  locally-bound `Arc<dyn Egress>` backend.
-- **`LogicHost::builder(...)`** — accumulates defs + an optional fallback egress and `build()`s
+  wrapper source, an editor `.d.ts` fragment, a mandatory `Trust` declaration, and a
+  locally-bound `Arc<dyn Egress>` backend (required — a def without one fails `build()` with
+  `RegistryError::MissingBackend`).
+- **`LogicHost::builder(...)`** — accumulates defs and `build()`s
   a single **non-generic** `LogicHost` (D1). Capabilities are held as data (`Vec` / `HashMap`),
   never a type parameter, so adding or removing a capability never changes a downstream
   signature. Duplicate names are rejected at build, before any request is served.
 - **The egress mux** (`CapabilityRegistry::dispatch`) — every `$std.io.call(name, action, payload)`
-  routes by `name`: a locally-bound backend first, then the per-request fallback (the stock
-  server's `fabricd` broker), then the builder-wired fallback; an unrouted registered name with
-  no fallback fails `EGRESS_UNAVAILABLE`. An **unregistered** name has no JS global at all, but a
-  raw `$std.io.call` still reaches the fallback (the broker resolves the logical name, or nothing
-  does) — the box grants no authority the operator did not wire.
-- **Per-request opt-in** — a registered def's wrapper is injected only when its name is in the
-  request's enabled `io` list (and only under `Profile::Full`).
+  routes by `name` to that def's in-process backend. There is **no fallback route**: a name that
+  is not registered, or not enabled for this invocation, fails `RESOURCE_NOT_FOUND` before any
+  I/O — the box grants no authority the embedder did not wire.
+- **Per-invocation opt-in** — a registered def's wrapper is injected only when the embedder lists
+  its name in `CapabilitySet.io` (and only under `Profile::Full`); `$std.io` itself is injected
+  only when at least one registered def is enabled. The stock `runlet` server registers none.
 
 ## Complete mediation and the enumerated bypass surface (D9)
 
@@ -108,13 +108,10 @@ datetime) see ~2×. Orthogonally, per-release `run_gc` became amortized (one swe
 
 `design.md` left two details to implementation; both are recorded here.
 
-1. **`CapabilityDef.backend` is optional (reconciles D2 and D5).** D2 says a def carries a
-   backend; D5 says names without a local backend fall through to a fallback. So the backend is
-   `Option<Arc<dyn Egress>>`: present ⇒ bound in the mux routing table (in-process, e.g. a
-   `fabric-backends` `*Backend`); absent ⇒ the name routes to the fallback egress. The stock
-   server registers the six standard defs **without** backends and wires the broker as the
-   per-request fallback; a custom box binds whichever backends it wants in-process and lets the
-   rest fall through.
+1. **`CapabilityDef.backend` is mandatory at build.** The field is set with `.with_backend(egress)`;
+   `CapabilityRegistry::build` rejects a def without one (`RegistryError::MissingBackend`). (The
+   earlier optional-backend + fallback-egress design existed to route names to the `fabricd`
+   broker; it was removed on `drop-egress-broker`.)
 
 2. **`Trust::ScriptControlled(SsrfPolicy)` carries a payload target extractor (elaborates D4).**
    The mux sees only an opaque `(name, action, payload)` — it cannot know which host an
@@ -124,8 +121,8 @@ datetime) see ~2×. Orthogonally, per-release `run_gc` became amortized (one swe
    same allowlist + private-IP block `http` applies — pre-connect, inside the mux. `Ok(None)`
    means the action has no outbound target (allowed); `Err` denies fail-closed. No standard
    capability is script-controlled-through-the-mux (`http`/`s3` are in-engine), so this powers the
-   extension point; the standard six are all `OperatorSupplied` (no SSRF restriction — the
-   `db`/`mail` trust model, connecting to whatever host operator config names).
+   extension point; a config-named target (a database the operator configures) is
+   `OperatorSupplied` (no SSRF restriction).
 
 ## Residual risk: cross-capability confused deputy
 
@@ -139,14 +136,14 @@ separate, much larger proposal.
 ## Extending: a custom box
 
 A custom binary composes exactly the capabilities it wants and binds their backends in-process,
-without forking core. A `CapabilityDef` is `new(name, js_wrapper, dts_fragment, trust)`, optionally
-`.with_backend(egress)`:
+without forking core. A `CapabilityDef` is `new(name, js_wrapper, dts_fragment, trust)
+.with_backend(egress)`:
 
 ```rust
 use runlet_core::{CapabilityDef, LogicHost, Trust};
 
-// A capability whose backend runs in-process (e.g. a fabric_backends *Backend, which already
-// implements runlet_wire::Egress), plus the stock preset for everything else via the broker.
+// A capability whose backend runs in-process (your driver + creds, implementing
+// runlet_core::egress::Egress).
 let my_pg = CapabilityDef::new(
     "db",
     include_str!("js/db.js"),      // routes through $std.io.call('db', <action>, payload)
@@ -155,15 +152,15 @@ let my_pg = CapabilityDef::new(
 ).with_backend(Arc::new(my_in_process_db_backend));
 
 let host = LogicHost::builder(pool, script_registry, settings)
-    .capability(my_pg)                       // served in-process
-    .capabilities(runlet_caps::preset()       // db is overridden above by name; rest…
-        .into_iter().filter(|d| d.name() != "db"))
-    .fallback_egress(broker)                 // …fall through to the fabricd broker
-    .build()?;                                // duplicate names error here (D1)
+    .capability(my_pg)
+    .build()?;                     // duplicate names or a missing backend error here (D1)
 ```
+
+Each invocation then enables the names it may use via `CapabilitySet { io: &["db"], .. }`. A
+runnable version is [`examples/kv-capability`](../../examples/kv-capability/src/main.rs).
 
 A `ScriptControlled` capability instead declares `Trust::ScriptControlled(SsrfPolicy::new(allowlist,
 extractor))`, and the mux applies the SSRF guard pre-connect. Per-capability metrics surface under
 `meta.io.<name>`; regenerate `container/types.d.ts` with `runlet_core::generate_types_dts` (a golden
-test guards drift). The stock `runlet` binary is itself just this composition over the `runlet-caps`
-preset with the broker as the per-request fallback.
+test guards drift). The stock `runlet` binary composes **no** `CapabilityDef`: it exposes `http`/`s3`
+only.

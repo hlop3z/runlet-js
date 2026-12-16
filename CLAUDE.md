@@ -66,29 +66,15 @@ A sandboxed JavaScript execution service in Rust. Clients `POST /execute` a JS
 `handler(ctx)` function plus a JSON context; the server runs it in an isolated QuickJS
 context and returns `{data, error, meta}`. The single endpoint is the whole product.
 
-**Two repos, one contract.** This repo (`runlet-js`) is the box and is fully self-contained:
-it links no vendor driver and holds no credentials. The egress broker **`fabricd`** and the
-driver bag **`fabric-backends`** live in their own repo (`github.com/hlop3z/fabricd`, expected
-as a sibling checkout `../fabricd` for dev/tests) and are **replaceable at any time**: this
-repo owns the entire contract (`crates/runlet-wire`), and anything that speaks it can stand in
-for `fabricd`. Nothing here depends on the fabricd repo — the dependency points the other way.
+**One repo, self-contained.** The box links no vendor driver and holds no backend
+credentials. Anything driver-shaped is either a service the operator runs next to the box and
+reaches over the SSRF-guarded `http` capability, or a `CapabilityDef` an embedder compiles into
+their own binary. (The former `fabricd` broker, the `runlet-wire` contract crate, box-direct
+`local_resources` and the per-request `config.io` allowlist were removed on the
+`drop-egress-broker` change.)
 
-**Cargo workspace (three crates + a bench crate):**
+**Cargo workspace (two crates + a bench crate):**
 
-- **`runlet-wire`** (`crates/runlet-wire/`) — the shared, driver-free, QuickJS-free egress
-  contract, depended on by every other crate (including, cross-repo, the fabricd repo's
-  crates): the `Egress` trait + `EgressError`, the error
-  taxonomy (`ErrorOwner`/`Fault`/`DynamicFault` + the `__runlet` wire envelope), the per-target
-  `CircuitBreaker`, the metric `Collector`, **and** the box↔`fabricd` wire protocol (`wire.rs`:
-  `WireInit`/`WireCall`/`WireRequest`/`WireResponse` + length-prefixed framing, the `*Metric`
-  types, `BackendMetrics`, `MeteredEgress` — `WireInit` also carries the **trusted tenant id** so
-  `fabricd` can scope resolution) plus the one shared constant-time compare (`ct.rs`: `ct_eq`, on
-  `subtle`, used by both the box's edge-credential check and `fabricd`'s static-token check) plus
-  the **QUIC remote transport** (`quic.rs`:
-  pinned-self-signed-cert server/client `quinn` endpoint builders + `ServerTls`, on the shared
-  `aws-lc-rs` provider) that the same framing rides for a network `fabricd`. **Changing this
-  crate changes the cross-repo contract** — keep it additive/compatible or coordinate a
-  matching fabricd change.
 - **`runlet-core`** (`crates/runlet-core/`) — the reusable logic host: the QuickJS engine,
   runtime pool, sandbox, resilience, error taxonomy, capabilities, and the callable
   [`LogicHost`] port (`Invocation` → `Outcome`). Knows nothing about HTTP. The public entry
@@ -97,26 +83,21 @@ for `fabricd`. Nothing here depends on the fabricd repo — the dependency point
   a deterministic-only consumer builds with `default-features = false` and links nothing. **Links
   no network driver even with `full`** — **no driver-backed capability ships here at all** (the six
   old wrappers `db`/`mongo`/`mail`/`redis`/`amq`/`auth` and the whole `runlet-caps` preset crate were
-  removed on the byo-capabilities change; users compose their own via `CapabilityDef`). Core keeps
-  exactly **three built-in primitives**: `http` (SSRF-guarded, script-controlled URL) and `s3` (pure
-  SigV4 signing) as cargo features, plus **`io`** — the operator-named logical-egress primitive
-  (`js/io.js`: `io.call(name, action, payload)`) that routes through the egress mux. The mux enforces
+  removed on the byo-capabilities change; users compose their own via `CapabilityDef`). Core ships
+  exactly **two built-in capabilities** as cargo features: `http` (SSRF-guarded, script-controlled
+  URL) and `s3` (SigV4 signing). It also owns the `Egress` port + `EgressError`, the error taxonomy
+  (`ErrorOwner`/`Fault`/`DynamicFault` + the `__runlet` tag) and the metric `Collector`. A composed
+  `CapabilityDef` must bind an in-process backend (`with_backend`; a backend-less def fails host
+  construction) and its JS wrapper routes through `$std.io.call(name, action, payload)` (`js/io.js`
+  → `__io` → `CapabilityRegistry::dispatch`) — there is **no fallback egress**. `$std.io` is injected
+  only when the embedder enables at least one registered def (`CapabilitySet.io`). The mux enforces
   the sandbox invariants centrally and **fails closed**; `Profile::Deterministic` *removes* ambient
   authority. See `docs/design/composable-core.md`.
 - **`runlet`** (`crates/runlet/`) — the binary: the axum HTTP `/execute` front + server config,
   a thin adapter over `LogicHost::run`. **Links no network driver and holds no credentials**
-  (it does not depend on `fabric-backends`): when a request names an `io` resource in `config.io`
-  (now a **flat allowlist of logical names**), the box resolves it either **box-direct** to a
-  co-located loopback endpoint declared in the operator's global `local_resources`
-  (`local_io::BoxEgress` — box-direct HTTP POST of the identical `{action, payload}` envelope, no
-  broker, no creds; guarded to loopback/private by the `Config::check_local_resources` boot guard),
-  else over
-  a broker session on a **local UDS or a remote QUIC link** (`broker::BrokerEgress`, transport
-  chosen by config — `broker_socket` vs `broker_quic`), forwarding the logical name for the broker to
-  resolve to a kind+endpoint+credentials. On the QUIC path the box pins the
-  daemon cert by fingerprint and presents an auth token (`BoxAuth`: static secret or a re-read k8s
-  SA-token file). No broker configured + a driver request ⇒ `503 EGRESS_UNAVAILABLE`.
-  Deterministic/`http`/`s3` requests need no broker. Prometheus metric names use the `runlet_*`
+  and registers no `CapabilityDef` — so the stock server exposes `$std.http`/`$std.s3` only, never
+  `$std.io`. The edge bearer-token check uses a local constant-time `ct_eq` (`ct.rs`, on `subtle`).
+  Prometheus metric names use the `runlet_*`
   prefix and the internal capability-error wire tag is `__runlet`. **Observability is three signals,
   hybrid transport** (`telemetry.rs`, opt-in `config.telemetry`): metrics stay Prometheus **PULL**
   (`/metrics`), logs are structured **JSON to stdout**, and each `/execute` is an OpenTelemetry span
@@ -132,19 +113,10 @@ for `fabricd`. Nothing here depends on the fabricd repo — the dependency point
   (`config.trusted`, opt-in): behind the nexus edge the box derives tenant/user identity from
   configured trusted headers (`identity.rs`), rejects anonymous/suspended callers, keys Tier 5
   fairness + the bytecode-cache namespace off the trusted tenant id (dropping the caller-asserted
-  `X-Partition-Key`), forwards that tenant in `WireInit`, gates member capabilities off
+  `X-Partition-Key`), gates member capabilities off
   roles/entitlements (`authz.rs`), and enforces per-tenant plan-gated quota (`quota.rs`). A boot
   guard refuses trusted mode on a non-loopback bind unless network isolation is asserted. See
   `docs/design/multitenant-trust.md`.
-
-**In the sibling repo** (`github.com/hlop3z/fabricd`): **`fabricd`** — now an **optional reference
-broker** (demoted from shipped-core on byo-capabilities): the egress broker (bin) holding the
-operator credential table and **all** the vendor drivers (via its `fabric-backends` crate), hosting a
-`BackendSet` per session behind the `runlet-wire` protocol over UDS or QUIC. It resolves the flat
-`WireInit.resources` names → kind → endpoint → credentials (the `mongo` driver + `mongocrypt` are
-dropped). Needed only for `io` resources that resolve to a broker (a box-direct `local_resources`
-binding, `http`, `s3`, and deterministic requests never touch it). Its design docs stay canonical
-here: `docs/design/resource-egress.md`, `docs/design/network-fabric.md`.
 
 ## Commands
 
@@ -156,8 +128,7 @@ The project uses [Task](https://taskfile.dev) (`Taskfile.yml`). Raw `cargo` equi
 - **Format:** `task fmt` / `task fmt-check`
 - **Lint:** `task clippy` (`cargo clippy`) — see the lint warning below
 - **Unit tests:** `cargo test`
-- **Integration tests:** `task test-backends-up` (starts the box's only test backend — a local httpbin — via `docker compose`), then `python tests/test_simple.py`. The suite is **box-only and self-contained**: it links no driver, needs no broker, and no `../fabricd` checkout. The HTTP `api` tests hit the local `httpbin` service (host `:8095`, env-overridable `HTTPBIN_URL`) — hermetic, no httpbin.org dependency; note go-httpbin echoes headers as **arrays**, and reaching it requires `debug: true` (SSRF private-IP relax). The Python harness **starts its own box** with `cargo run` (generating `.test-run/config.json` with `debug: true` + `scripts_dir=tests/scripts`), so don't run one separately; the box-direct/trusted/telemetry/events sections each spin up their own dedicated loopback box. It is a custom runner (not pytest) — there is no per-test name filter; edit `main()` in `tests/test_simple.py` to narrow what runs. The **fail-closed egress invariant** (no broker + an `io` request ⇒ `503 EGRESS_UNAVAILABLE`) is covered by Rust unit tests in `crates/runlet/src/broker.rs` + `handler.rs`, not this harness.
-  - **Real-driver conformance moved to the `fabricd` repo.** The former db/nats/auth/pgbouncer/pooler/breaker sections tested `fabricd`'s drivers *through* the box; they now live in the sibling `fabricd` repo as its own conformance suite (`fabricd/docker-compose.yml` + `docs/driver-conformance.md`), asserted against the `runlet-wire` contract it already depends on. This repo owns the contract; `fabricd` proves it conforms.
+- **Integration tests:** `task test-backends-up` (starts the box's only test backend — a local httpbin — via `docker compose`), then `python tests/test_simple.py`. The suite is **box-only and self-contained**: it links no driver and needs no other service. The HTTP `api` tests hit the local `httpbin` service (host `:8095`, env-overridable `HTTPBIN_URL`) — hermetic, no httpbin.org dependency; note go-httpbin echoes headers as **arrays**, and reaching it requires `debug: true` (SSRF private-IP relax). The Python harness **starts its own box** with `cargo run` (generating `.test-run/config.json` with `debug: true` + `scripts_dir=tests/scripts`), so don't run one separately; the trusted/telemetry/events sections each spin up their own dedicated loopback box. It is a custom runner (not pytest) — there is no per-test name filter; edit `main()` in `tests/test_simple.py` to narrow what runs. The capability-mux invariants (no backend ⇒ build error, unknown name ⇒ `RESOURCE_NOT_FOUND`, fail-closed SSRF) are covered by Rust unit tests in `crates/runlet-core/src/engine/egress_tests.rs`, not this harness.
 - **Everything:** `task` (fmt-check + clippy + tests + supply-chain) · `task check` (no supply-chain)
 - **Supply chain:** `task supply-chain` (cargo-audit + cargo-deny + cargo-vet; install via `task setup`). cargo-vet is initialized (`supply-chain/`): the dep tree is covered by imported third-party audit sets (Mozilla/Google/Bytecode Alliance/Embark/Zcash/ISRG) with the remainder as `exemptions` — a new/bumped dep that isn't audited or exempted fails `cargo vet`, so re-run it after dependency changes and `cargo vet prune` / add an exemption as needed. **cargo-vet is version-pinned in lockstep between `task setup` (Taskfile) and CI (`ci.yml`), currently 0.10.2** — the `imports.lock` format changes across versions (0.10.2 writes `trusted-publisher` entries that 0.10.0, the last prebuilt GitHub release, cannot parse), so bump both places together or CI fails on a lock file the local tool wrote.
 - **Docker:** `task docker-build` / `task docker-run`
@@ -184,7 +155,7 @@ Module paths below are under `crates/runlet-core/src/` unless prefixed with `run
 4. **`engine.rs`** — `run()` is the orchestrator: sets a timeout interrupt handler, makes a `Context`, injects the `json()` bridge → `$`/Decimal → `$sys` → `emit` → `log` → capabilities (`inject_apis`, gated by `Profile`) → evals the user script → removes `eval`/`Proxy` (+ determinism sanitizer under `Profile::Deterministic`) → calls `handler(ctx)` → extracts the JSON result. Returns `ExecResult { outcome, effects, logs, *_metrics }`.
 5. **`runlet/src/handler.rs`** — parses the JS `{data, error}` envelope (zero-copy via `RawValue`), attaches the Rust-computed `meta`, and surfaces the drained `Outcome.effects` as a top-level `effects: [{kind, value}]` list (omitted when empty), returning `{data, error, meta, effects?}` on both the success and error paths.
 
-**Batch (`POST /batch`, `handler.rs`):** a thin fan-out over the *same* per-request path — `batch()` resolves auth + identity **once** (batch-level), then runs each item through `run_batch_item` (the shared `execute_blocking` core plus the identical per-item gates `/execute` uses: script resolve → size validate → per-item authz → per-item quota → session → admit → execute), collecting order-preserving `{data, error, meta, id?}` envelopes via a `tokio::JoinSet`. A batch bounds its own concurrency to its partition's fair share (items queue, unlike `/execute`'s fast-fail) and cannot monopolize the pool. Security gates are evaluated **per item, never once for the batch** (the D5 GraphQL-batch-attack guard); an admitted batch is HTTP 200 with per-item errors, batch-level rejections (auth/caps) are non-200. Caps: `config.batch.{max_items,max_input_bytes,max_response_bytes}` (the last truncates an oversize item to a `BATCH_RESPONSE_TRUNCATED` envelope). `LogicHost`/`runlet-core` are untouched.
+**Batch (`POST /batch`, `handler.rs`):** a thin fan-out over the *same* per-request path — `batch()` resolves auth + identity **once** (batch-level), then runs each item through `run_batch_item` (the shared `execute_blocking` core plus the identical per-item gates `/execute` uses: script resolve → size validate → per-item authz → per-item quota → admit → execute), collecting order-preserving `{data, error, meta, id?}` envelopes via a `tokio::JoinSet`. A batch bounds its own concurrency to its partition's fair share (items queue, unlike `/execute`'s fast-fail) and cannot monopolize the pool. Security gates are evaluated **per item, never once for the batch** (the D5 GraphQL-batch-attack guard); an admitted batch is HTTP 200 with per-item errors, batch-level rejections (auth/caps) are non-200. Caps: `config.batch.{max_items,max_input_bytes,max_response_bytes}` (the last truncates an oversize item to a `BATCH_RESPONSE_TRUNCATED` envelope). `LogicHost`/`runlet-core` are untouched.
 
 **`Profile` + `emit` (the effects channel — "logic proposes, the host disposes"):** `Profile::Full` is the jsbox capability set + `emit`; `Profile::Deterministic` injects **no** I/O capabilities and neutralizes nondeterminism (`Math.random`/`Date`/`$sys` time+random — see `js/determinism.js`). `emit(kind, value)` appends a tagged `{kind, value}` entry (required non-empty `kind` ≤ `max_emit_kind_len`; opaque verbatim `value`) to a per-invocation buffer surfaced in call order as `Outcome.effects`, captured on **both** the success and error paths. The core routes/meters by `kind` but never interprets it (the authorization/durable-disposition seam). The HTTP front surfaces it as the response `effects` list. See `docs/design/effects-channel.md`.
 
@@ -192,73 +163,63 @@ Module paths below are under `crates/runlet-core/src/` unless prefixed with `run
 
 `config.rs` (core) owns `EngineConfig` (engine sandbox limits, human-readable byte sizes like `"32mb"`: memory, stack, wall-clock timeout, max script/context bytes, `max_ops`). The server `Config` (bind address, `/execute` auth token, `scripts_dir`/`modules_dir`) lives in `runlet/src/config.rs` and embeds `EngineConfig`.
 
-### The capability model — three built-ins, bring your own for the rest (post byo-capabilities)
+### The capability model — two built-ins, bring your own for the rest
 
-The box ships **exactly three built-in primitives** and lets you add everything else; there is no
-shipped driver preset anymore (see `docs/design/composable-core.md` and the user-facing
+The box ships **exactly two built-in capabilities** and lets you add everything else; there is no
+shipped driver preset and no broker (see `docs/design/composable-core.md` and the user-facing
 `docs/03-capabilities.md`).
 
-**The three built-ins (in `runlet-core`):**
+**The two built-ins (in `runlet-core`):**
 - **`http`** (`http.rs`, `http` feature) — SSRF-guarded because the URL is **script-controlled**.
-- **`s3`** (`s3.rs`, `s3` feature) — pure SigV4 request signing (no network of its own).
-- **`io`** (`js/io.js`) — the operator-named logical-egress primitive: `io.call(name, action, payload)`,
-  the one **string-in / string-out JSON FFI** everything driver-shaped rides. `config.io` is a **flat
-  allowlist of logical names** (nicknames); a name not in the list fails `RESOURCE_NOT_FOUND` before
-  connect. The box is **kind-blind** — it never knows whether a name is Postgres or Redis.
+- **`s3`** (`s3.rs`, `s3` feature) — SigV4 request signing (plus `usage`/`delete`).
 
 `http`/`s3` are the enumerated **mux-bypass surface** (`engine.rs::inject_apis`, gated by their cargo
 features, metered via `sandbox.rs` `Collector<T>` → `ExecMetrics` → `meta.io.http`/`meta.io.s3`);
-adding another in-engine primitive is a core change and must be justified against composing over `io`.
+adding another in-engine capability is a core change and must be justified against composing a
+`CapabilityDef`.
 
-**Three ways to reach everything else (the extension spectrum, less→more isolation):**
-- **(a) `http` to a local service** — allowlisted `localhost:8000`; no wire protocol, you run the service.
+**Two ways to reach everything else:**
+- **(a) `http` to a local service** — allowlisted `localhost:8000`; you run the service, it holds the
+  driver + creds. This is the only path in the stock server.
 - **(b) your own Rust `CapabilityDef`** — compile your driver + creds into *your own* binary via the
-  library: [`CapabilityDef::new(name, js, d.ts, Trust)`](crates/runlet-core/src/capability.rs) composed
-  via `LogicHost::builder(...).capability(def)`. The JS wrapper routes every op through
-  `io.call('<name>', '<action>', payload)`; its `.d.ts` fragment travels with it (prefix interface
+  library: [`CapabilityDef::new(name, js, d.ts, Trust).with_backend(egress)`](crates/runlet-core/src/capability.rs)
+  composed via `LogicHost::builder(...).capability(def)`. The JS wrapper routes every op through
+  `$std.io.call('<name>', '<action>', payload)`; its `.d.ts` fragment travels with it (prefix interface
   names to keep the shared TS namespace flat). Mandatory `Trust`: `OperatorSupplied` (targets from
   operator config, no SSRF) or `ScriptControlled(SsrfPolicy)` (targets from script input, framework
   applies the SSRF guard pre-connect). **`runlet-core` is not touched.**
-- **(c) `io` → a broker** (`fabricd`) that holds **all** the credentials — the multitenant path, box
-  holds nothing. A broker-free variant resolves a name **box-direct** to a co-located loopback service
-  declared in the global `local_resources` map (`local_io::BoxEgress`, D8/D9) — the on-the-wire
-  `{action, payload}` envelope is identical, so a service moves between box-direct and broker with
-  zero script change.
 
-Whichever path, an `io` call is **injected only** when the request names it in `config.io` **and** the
-`Profile` allows I/O, and is **metered + limited + deadline-propagated + fail-closed centrally** by the
-mux — an author cannot opt out. Metrics surface under `meta.io.<name>`. The D11 golden test
-(`types_dts_is_up_to_date`, now in `runlet-core`) keeps `container/types.d.ts` in sync.
+A composed capability is **injected only** when the embedder enables it for the invocation
+(`CapabilitySet.io`) **and** the `Profile` allows I/O, and is **metered + limited + fail-closed
+centrally** by the mux — an author cannot opt out. The D11 golden test (`types_dts_is_up_to_date`,
+in `runlet-core`) keeps `container/types.d.ts` in sync.
 
 ### Trust: script-controlled vs operator-supplied
 
 - **`http` (`http.rs`) is SSRF-guarded** because the URL is **script-controlled**: host allowlist
-  (`allowed_hosts`), private/internal IP blocking, redirect re-validation.
-- **`io` names are operator-supplied** — the script only ever sees a nickname; the real host/creds live
-  in the broker (or the box-direct `local_resources` binding, which the boot guard pins to
-  loopback/private). No SSRF surface. When you build a `CapabilityDef` (path b), pick `Trust` the same
-  way: `OperatorSupplied` for config-named targets, `ScriptControlled(SsrfPolicy)` for script-named ones.
+  (`allowed_hosts`), private/internal IP blocking, redirect re-validation. A named `host:port` entry is
+  the targeted local-service bypass.
+- When you build a `CapabilityDef` (path b), pick `Trust` by where the target comes from:
+  `OperatorSupplied` for config-named targets, `ScriptControlled(SsrfPolicy)` for script-named ones.
 
 ### Resilience / deadlines
 
-The execution wall-clock deadline is **propagated to egress by the mux**, so a hung `io` call is bounded
-even when a server-side timeout is lost through a transaction-mode pooler. The driver-side detail (async
-`block_on(timeout(...))` on the blocking thread, pooler behavior) now lives in `fabricd`'s
-`fabric-backends`, not this repo; `docs/design/resilience.md` + `docs/design/pooled-capabilities.md`
-stay the canonical write-ups.
+The execution wall-clock deadline (`timeout_ms`) bounds every outbound call. Database-side timeouts,
+poolers and connect breakers belong to the service behind `http`, not the box;
+`docs/design/resilience.md` is the canonical write-up of the box's tiers.
 
 ### Numbers / decimals
 
-A driver behind an `io` name returns values that don't fit a JS number exactly as **strings** (e.g.
-Postgres `BIGINT`/`NUMERIC`) — that mapping is now the broker's (`fabric-backends`) concern, over the
-wire. In-script, the `$`/`Decimal` global (`decimal.rs`, backed by `rust_decimal`) gives exact math. JS
-has no operator overloading, so it's method-based (`.add().mul().round()`), not `+ - * /`;
-`__decimal(op, a, b)` does the work and stays panic-free via `Decimal::checked_*`.
+A service that returns values that don't fit a JS number exactly (e.g. Postgres `BIGINT`/`NUMERIC`)
+should return them as **strings**. In-script, the `$`/`Decimal` global (`decimal.rs`, backed by
+`rust_decimal`) gives exact math. JS has no operator overloading, so it's method-based
+(`.add().mul().round()`), not `+ - * /`; `__decimal(op, a, b)` does the work and stays panic-free via
+`Decimal::checked_*`.
 
 ## Conventions
 
-- **Lint gauntlet:** `[workspace.lints]` in the root `Cargo.toml` (inherited by both crates via `[lints] workspace = true`) forbids `unsafe`, denies `clippy::{all,pedantic,nursery,cargo}` plus many restriction lints (no `unwrap`/`expect`/`panic`, no bare arithmetic — use `checked_*`/`saturating_*`, no `as` casts, `missing_docs_in_private_items`, no `#[allow]` — use `#[expect(..., reason="...")]`). Mirror an existing module (`http.rs` / `s3.rs` are the canonical in-engine templates; `local_io.rs` for an egress adapter) and keep functions small (cognitive-complexity and line thresholds in `clippy.toml`).
+- **Lint gauntlet:** `[workspace.lints]` in the root `Cargo.toml` (inherited by both crates via `[lints] workspace = true`) forbids `unsafe`, denies `clippy::{all,pedantic,nursery,cargo}` plus many restriction lints (no `unwrap`/`expect`/`panic`, no bare arithmetic — use `checked_*`/`saturating_*`, no `as` casts, `missing_docs_in_private_items`, no `#[allow]` — use `#[expect(..., reason="...")]`). Mirror an existing module (`http.rs` / `s3.rs` are the canonical in-engine templates; `examples/kv-capability` for a composed capability) and keep functions small (cognitive-complexity and line thresholds in `clippy.toml`).
 - **Beginner docs** live in `docs/` (a kid-friendly guide to each capability). Keep them in sync with API changes; `README.md` is the reference version.
-- **Capability method names are `snake_case` — always.** Every method on a built-in or user-composed capability global (`http`/`s3`, and any `CapabilityDef` you add) uses `snake_case`, e.g. `s3.upload_url`. **Do not** copy the underlying library's casing — a MongoDB-style `findOne`/`insertMany` becomes `find_one`/`insert_many`. The `action` token passed to `io.call(name, action, payload)` (and any internal `__<cap>` FFI) must use the same `snake_case` name as the JS method, kept in sync between the JS wrapper and the resolver's dispatch. The value-util globals `$` (money) / `money` / `Decimal` follow the **same** snake_case rule — the sandbox is a business-scripting language with a Python-like feel, so its author-facing surface is uniformly snake_case (`to_minor`, `is_zero`, `add_pct`). The only exception is the JS protocol hooks the engine invokes by fixed name (`toString`, `toJSON`, `valueOf`), which keep their JS spelling.
+- **Capability method names are `snake_case` — always.** Every method on a built-in or user-composed capability global (`http`/`s3`, and any `CapabilityDef` you add) uses `snake_case`, e.g. `s3.upload_url`. **Do not** copy the underlying library's casing — a MongoDB-style `findOne`/`insertMany` becomes `find_one`/`insert_many`. The `action` token passed to `$std.io.call(name, action, payload)` (and any internal `__<cap>` FFI) must use the same `snake_case` name as the JS method, kept in sync between the JS wrapper and the resolver's dispatch. The value-util globals `$` (money) / `money` / `Decimal` follow the **same** snake_case rule — the sandbox is a business-scripting language with a Python-like feel, so its author-facing surface is uniformly snake_case (`to_minor`, `is_zero`, `add_pct`). The only exception is the JS protocol hooks the engine invokes by fixed name (`toString`, `toJSON`, `valueOf`), which keep their JS spelling.
 - **Util API surface — one canonical, IntelliSense-discoverable form.** New helpers on a value-util global like `$`/`money`/`Decimal` (and any future util we add) are exposed as **chainable instance methods only** in `snake_case` (e.g. `$(x, "USD").to_minor()`), never duplicated as static shortcuts on the factory (no `$.to_minor(x)`). Every public method must be declared in `crates/runlet-core/src/js/base.d.ts` (assembled into `container/types.d.ts`, guarded by the D11 golden test) so editor autocomplete (the bundled `tsconfig.json` runs `checkJs`) is the single source of truth for what's callable. One way to do a thing, and it shows up in IntelliSense.
 - **Releases** are CI-only (`.github/workflows/release.yml`, manual `workflow_dispatch` with a version bump) — it bumps `Cargo.toml`, tags, and pushes the image to GHCR. Don't hand-edit versions for a release.

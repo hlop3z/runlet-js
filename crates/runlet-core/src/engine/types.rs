@@ -6,7 +6,6 @@
 //! success/error [`ExecOutcome`], and the classified [`EngineError`]/[`CapabilityErr`]. No engine
 //! logic lives here — the injection, channel, and classification modules operate on these.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use rquickjs::Runtime;
@@ -17,7 +16,6 @@ use serde_json::value::RawValue;
 use super::PrecompiledSurface;
 use crate::bytecode::BytecodeCache;
 use crate::capability::CapabilityRegistry;
-use crate::egress::Egress;
 use crate::errors::{ErrorOwner, ErrorSource};
 #[cfg(feature = "http")]
 use crate::http::HttpMetric;
@@ -208,10 +206,6 @@ pub(crate) struct ExecParams<'a> {
     /// Names of registered egress capabilities to enable for this request (per-request, opt-in).
     /// A registered def's wrapper is injected only if its name appears here.
     pub(crate) enabled_io: &'a [&'a str],
-    /// Per-request fallback egress for the mux (the broker). Consulted for any name
-    /// without a local backend. `None` = no per-request fallback. Withheld under
-    /// [`Profile::Deterministic`] (it performs I/O).
-    pub(crate) egress: Option<Arc<dyn Egress>>,
     /// The resolved default currency for `$` / `money` construction (`config.currency` else the
     /// operator `default_currency`). `None` leaves the cascade fallback unset, so a currency-less
     /// construction throws.
@@ -262,10 +256,6 @@ pub(crate) struct ExecResult {
     /// S3 presign operations made during execution (in-engine capability).
     #[cfg(feature = "s3")]
     pub(crate) s3_metrics: Vec<S3Metric>,
-    // The driver-backed capabilities (`db`/`mongo`/`mail`/`redis`/`amq`/`auth`) no longer report
-    // metrics through the engine: they run in the wired egress adapter, which the consumer drains
-    // directly (see `fabric_backends::BackendSet`). So the engine carries only the in-engine
-    // capabilities' metrics here.
 }
 
 /// What the handler produced: a success envelope or a system error.

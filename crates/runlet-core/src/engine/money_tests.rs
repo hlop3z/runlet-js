@@ -18,7 +18,6 @@ fn run_script(script: &str, default_currency: Option<&str>) -> String {
         sys_config: None,
         registry: None,
         enabled_io: &[],
-        egress: None,
         default_currency,
         max_ops: 4096,
         max_emit_kind_len: 64,

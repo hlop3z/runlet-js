@@ -11,11 +11,9 @@
 //! during the workspace extraction; a curated [`LogicHost`]-style facade narrows it once
 //! the callable port lands.
 
-// The six driver-backed capabilities (`db`/`mongo`/`mail`/`redis`/`amq`/`auth`) are no longer
-// baked into core: they moved to the `runlet-caps` preset crate as composable `CapabilityDef`s
-// (JS wrapper + `.d.ts` + trust declaration), injected through the capability registry. Only the
-// in-engine, code-carrying capabilities (`http`, SSRF-guarded; `s3`, pure signing) stay here.
-pub mod breaker;
+// Only the in-engine, code-carrying capabilities (`http`, SSRF-guarded; `s3`, signing) are built
+// in. Everything else is user-composed as a `CapabilityDef` (JS wrapper + `.d.ts` + trust
+// declaration + in-process `Egress` backend), injected through the capability registry.
 pub mod bytecode;
 pub mod bytesize;
 pub mod capability;
@@ -60,8 +58,6 @@ pub use crate::engine::{Effect, EngineError, ExecOutcome, Gate, LogEntry, LogLev
 pub use crate::host::{
     CapabilitySet, CodeRef, ExecMetrics, HostSettings, Invocation, LogicHost, Outcome,
 };
-#[cfg(feature = "http")]
-pub use crate::http::check_local_egress_url;
 pub use crate::pool::PoolStats;
 pub use crate::types::{
     BASE_TYPES_DTS, HTTP_TYPES_DTS, S3_TYPES_DTS, def_fragments, generate_types_dts,

@@ -1,5 +1,5 @@
 //! `/execute` bearer-auth gate: `Authorization` header parsing (constant-time compare itself is
-//! tested in `runlet_wire::ct`).
+//! tested in `crate::ct`).
 
 use super::request_authorized;
 use axum::http::HeaderMap;

@@ -45,7 +45,7 @@ pub fn def_fragments(defs: &[CapabilityDef]) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     //! D11 drift guard (relocated from `runlet-caps` on the byo-capabilities change): the checked-in
-    //! `container/types.d.ts` equals what the stock **three-primitive** surface generates — the base
+    //! `container/types.d.ts` equals what the stock built-in surface generates — the base
     //! fragment (which carries the `Std` namespace + `$`/`json`/`log`/`emit`/`io`/`meta`) plus the
     //! in-engine `http` and `s3` fragments. No driver-capability defs ship, so no `Db`/`Mongo`/… ifaces.
 

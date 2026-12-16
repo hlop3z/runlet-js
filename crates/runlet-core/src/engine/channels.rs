@@ -12,7 +12,7 @@ use std::time::Instant;
 use rquickjs::{Ctx, Function, Value as JsValue};
 use serde_json::value::RawValue;
 
-use crate::capability::{CapabilityRegistry, MuxCall};
+use crate::capability::{CapabilityRegistry, MuxCall, resource_not_found_json};
 use crate::errors::{self, ErrorOwner};
 
 use super::types::{Effect, ExecParams, LogEntry, LogLevel};
@@ -298,17 +298,21 @@ pub(super) fn drain_logs(logs: &LogBuffer) -> Vec<LogEntry> {
 /// Injects the capability mux (`io.call` via `__io`) plus each enabled registered capability's
 /// JS wrapper.
 ///
-/// The mux routes by name through the registry (local backend → per-request fallback → builder
-/// fallback), applies the SSRF guard to `ScriptControlled` capabilities, and fails closed. It is
-/// injected only when there is I/O to do — an active registry or a per-request fallback egress;
-/// otherwise the `io` global is withheld entirely. A registered def's wrapper is `eval`'d only if
-/// its name is in `enabled_io` (per-request, opt-in).
+/// The mux routes by name to the backend registered under it, applies the SSRF guard to
+/// `ScriptControlled` capabilities, and fails closed. It is injected only when at least one
+/// registered def is enabled for this invocation; otherwise `$std.io` is withheld entirely. A
+/// registered def's wrapper is `eval`'d only if its name is in `enabled_io` (per-invocation,
+/// opt-in by the embedder).
 pub(super) fn inject_registry(
     qctx: &Ctx<'_>,
     params: &ExecParams<'_>,
 ) -> Result<(), rquickjs::Error> {
     let registry = params.registry.cloned().unwrap_or_default();
-    if !registry.is_active() && params.egress.is_none() {
+    let any_enabled = registry
+        .defs()
+        .iter()
+        .any(|def| params.enabled_io.contains(&def.name()));
+    if !any_enabled {
         return Ok(());
     }
     inject_mux(qctx, registry.clone(), params)?;
@@ -332,11 +336,11 @@ fn inject_mux(
     registry: CapabilityRegistry,
     params: &ExecParams<'_>,
 ) -> Result<(), rquickjs::Error> {
-    let fallback = params.egress.clone();
     let max_ops = params.max_ops;
     let allow_private = params.allow_private_targets;
-    // The per-request `config.io` allowlist: `io.call(name, …)` is gated by it centrally, so an
-    // unlisted name is rejected (`RESOURCE_NOT_FOUND`) before it can reach any backend (D3).
+    // The per-invocation enable list: `io.call(name, …)` is gated by it centrally, so a name not
+    // enabled for this invocation is rejected (`RESOURCE_NOT_FOUND`) before it can reach any
+    // backend (D3).
     let allowed: Vec<String> = params
         .enabled_io
         .iter()
@@ -346,17 +350,10 @@ fn inject_mux(
     let io_fn = Function::new(
         qctx.clone(),
         move |name: String, action: String, payload: String| -> String {
-            // Allowlist gate (D3): only a name the request listed in `config.io` may be addressed;
-            // an unlisted name is rejected before any backend, metering, or op-budget spend.
+            // Enable gate (D3): only a name enabled for this invocation may be addressed; any
+            // other name is rejected before any backend, metering, or op-budget spend.
             if !allowed.iter().any(|listed| listed == &name) {
-                return errors::dynamic_fault_json(&errors::DynamicFault {
-                    error: "resource is not in the request's io allowlist",
-                    code: "RESOURCE_NOT_FOUND",
-                    retryable: false,
-                    owner: ErrorOwner::Developer,
-                    source: &name,
-                    details: None,
-                });
+                return resource_not_found_json(&name);
             }
             if used.load(Ordering::Relaxed) >= max_ops {
                 let message = format!("too many operations: limit is {max_ops} per execution");
@@ -375,7 +372,6 @@ fn inject_mux(
                 action: &action,
                 payload: &payload,
                 allow_private,
-                fallback: fallback.as_ref(),
             })
         },
     )?

@@ -23,7 +23,6 @@ fn run_exec(script: &str) -> ExecResult {
         sys_config: None,
         registry: None,
         enabled_io: &[],
-        egress: None,
         default_currency: None,
         max_ops: 8,
         max_emit_kind_len: 64,

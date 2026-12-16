@@ -3,26 +3,20 @@
 //! types live in submodules; this module owns `execute`/`run_execute`/`execute_blocking` and
 //! re-exports the submodule surface used by the router (`main.rs`) and the tests.
 
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::HeaderMap;
 use axum::response::Response as AxumResponse;
-use tokio::runtime::Handle;
 use tokio::task;
 use tracing::Instrument as _;
 
 use runlet_core::engine::{EngineError, LogLevel};
 use runlet_core::host::{CapabilitySet, Invocation, LogicHost, Outcome};
 use runlet_core::sandbox;
-use runlet_wire::{Egress, MeteredEgress};
-
-use crate::broker::{BrokerEgress, SessionConn, connect_session};
-use crate::local_io::BoxEgress;
 
 mod batch;
 mod batch_items;
@@ -48,8 +42,8 @@ pub(crate) use gates::{
 };
 pub(crate) use lifecycle::{render_slots, run_after_phase, run_before_phase};
 pub(crate) use response::{
-    EgressMetrics, Envelope, Meta, engine_error_response, io_count, projected_error_response,
-    session_error_envelope, session_error_response, success_response, system_error_response,
+    Envelope, Meta, engine_error_response, io_count, projected_error_response, success_response,
+    system_error_response,
 };
 pub(crate) use telemetry::{
     build_request_span, build_response, current_trace_id, emit_denied, emit_executed,
@@ -57,7 +51,7 @@ pub(crate) use telemetry::{
 };
 pub(crate) use types::{
     AppState, ExecRequest, RAW_NULL, RequestConfig, RespCfg, ScriptSource, TrustedRuntime,
-    default_context, wire_init,
+    default_context,
 };
 
 // Names referenced only from this module's #[cfg(test)] submodules (via `super::`). Gated so the
@@ -76,8 +70,6 @@ pub(crate) use runlet_core::errors::ErrorEnvelope;
 pub(crate) use serde_json::value::RawValue;
 #[cfg(test)]
 pub(crate) use telemetry::LogPolicy;
-#[cfg(test)]
-pub(crate) use types::RequestIo;
 
 /// Executes a JS `handler(context)` and returns `{data, error, meta}` JSON.
 ///
@@ -129,9 +121,6 @@ pub(crate) async fn run_execute(
     // Attribute this request to the trusted principal on the span (trusted mode only) — as span
     // attributes, never metric labels (the cardinality invariant, design D4).
     record_identity_attrs(identity.as_ref());
-    // The trusted tenant id — sourced only from the extractor (never the script). `None` in
-    // single-tenant/loopback mode. Guaranteed `Some` in trusted mode (tenant-less was rejected).
-    let tenant = identity.as_ref().and_then(|id| id.tenant.clone());
 
     let req = match payload {
         Ok(Json(req)) => req,
@@ -245,46 +234,6 @@ pub(crate) async fn run_execute(
         }
     };
 
-    // Open the broker egress session only for names the broker must resolve — every allowlisted
-    // name **not** bound box-direct in the global `local_resources` map (D8). A box-direct-only
-    // request opens no broker session. The box holds no credentials: it sends the broker names + the
-    // trusted tenant id; the broker resolves them within that tenant's binding set. An unknown/
-    // out-of-tenant name (400), or an unreachable/absent broker (503), is rejected here — before
-    // admission.
-    let broker_names = config.io.broker_names(&state.local_resources);
-    let session = if broker_names.is_empty() {
-        None
-    } else {
-        let init = wire_init(
-            broker_names,
-            engine_cfg.timeout(),
-            tenant.as_deref(),
-            identity.as_ref().and_then(|id| id.user.as_deref()),
-            identity
-                .as_ref()
-                .and_then(|id| id.principal_kind.as_deref()),
-            identity.as_ref().and_then(|id| id.on_behalf_of.as_deref()),
-        );
-        match connect_session(&state.transport, &init).await {
-            Ok(conn) => Some(conn),
-            Err(err) => {
-                state.metrics.record_rejection();
-                emit_denied(
-                    &state,
-                    identity.as_ref(),
-                    &trace_id,
-                    "EGRESS_UNAVAILABLE",
-                    None,
-                )
-                .await;
-                let meta = Meta::new(trace_id, script_bytes, context_bytes, 0)
-                    .with_key(key)
-                    .with_partition(partition);
-                return session_error_response(err, meta, cfg);
-            }
-        }
-    };
-
     let start = Instant::now();
 
     // Acquire the per-partition (Tier 5) then global bulkhead (Tier 1) permits.
@@ -312,32 +261,12 @@ pub(crate) async fn run_execute(
     let log_floor = identity.as_ref().and_then(|id| id.log_level);
     let result = execute_blocking(ExecuteBlocking {
         host: state.host.clone(),
-        handle: Handle::current(),
-        timeout: engine_cfg.timeout(),
-        session,
-        local_resources: Arc::clone(&state.local_resources),
-        local_client: state.local_client.clone(),
         source,
         context_json,
         config,
         cache_ns,
         log_floor,
         default_currency: state.default_currency.clone(),
-        // Same trusted tenant fed to the broker's `WireInit`; forwarded box-direct as a header.
-        tenant: identity
-            .as_ref()
-            .and_then(|id| id.tenant.as_deref().map(str::to_owned)),
-        // Trusted acting subject, forwarded box-direct as the `X-Runlet-Actor` header (who).
-        actor: identity
-            .as_ref()
-            .and_then(|id| id.user.as_deref().map(str::to_owned)),
-        // Verified principal kind + acted-for subject (sub-mode only); ride alongside actor.
-        principal_kind: identity
-            .as_ref()
-            .and_then(|id| id.principal_kind.as_deref().map(str::to_owned)),
-        on_behalf_of: identity
-            .as_ref()
-            .and_then(|id| id.on_behalf_of.as_deref().map(str::to_owned)),
     })
     .await;
 
@@ -357,31 +286,6 @@ pub(crate) async fn run_execute(
 pub(crate) struct ExecuteBlocking {
     /// The callable logic host (cloned per invocation; `Arc`-backed).
     host: LogicHost,
-    /// Runtime handle to drive the broker socket I/O via `block_on` on the blocking thread.
-    handle: Handle,
-    /// Per-execution wall-clock budget bounding every egress round-trip.
-    timeout: Duration,
-    /// The pre-connected broker session, when the request named broker-resolved resources.
-    session: Option<SessionConn>,
-    /// Box-direct local egress bindings (name → loopback URL), consulted before the broker (D8).
-    local_resources: Arc<HashMap<String, String>>,
-    /// The request's trusted tenant id, forwarded to a box-direct loopback service as the
-    /// `X-Runlet-Tenant` header (the box-direct analogue of the broker's `WireInit.tenant`).
-    /// `None` on the single-tenant/non-trusted path — no header is then emitted.
-    tenant: Option<String>,
-    /// The request's trusted acting subject, forwarded to a box-direct loopback service as the
-    /// `X-Runlet-Actor` header (the *who* companion to `tenant`'s *where*). Sourced from
-    /// `TrustedIdentity.user`; `None` on the single-tenant/non-trusted path — no header is then emitted.
-    actor: Option<String>,
-    /// The request's **verified** principal kind (`user`/`apikey`/`service`) from the signed contract,
-    /// forwarded box-direct as the `X-Runlet-Principal-Kind` header. `None` unless a verified contract
-    /// populated it — no header is then emitted.
-    principal_kind: Option<String>,
-    /// The request's **verified** acted-for subject from the signed contract (the human behind an
-    /// api-key), forwarded box-direct as the `X-Runlet-On-Behalf-Of` header. `None` unless present.
-    on_behalf_of: Option<String>,
-    /// Shared `reqwest` client for the box-direct POSTs.
-    local_client: reqwest::Client,
     /// The resolved script source (inline or registered).
     source: ScriptSource,
     /// Raw context JSON handed straight to `QuickJS`.
@@ -400,63 +304,29 @@ pub(crate) struct ExecuteBlocking {
 }
 
 /// Runs one invocation to completion on a blocking thread — the shared execute core for `/execute`
-/// and each `/batch` item. Wraps the pre-connected broker session as the egress, runs the
-/// invocation under the full-capability profile, then drains the session's driver metrics (the
-/// round-trips + drain `block_on` must run on the `spawn_blocking` thread, never a runtime worker).
+/// and each `/batch` item. Runs the invocation under the full-capability profile on the
+/// `spawn_blocking` pool (`QuickJS` is synchronous and must never block a runtime worker).
 pub(crate) async fn execute_blocking(
     params: ExecuteBlocking,
-) -> Result<(Result<Outcome, EngineError>, EgressMetrics), task::JoinError> {
+) -> Result<Result<Outcome, EngineError>, task::JoinError> {
     let ExecuteBlocking {
         host,
-        handle,
-        timeout,
-        session,
-        local_resources,
-        local_client,
         source,
         context_json,
         config,
         cache_ns,
         log_floor,
         default_currency,
-        tenant,
-        actor,
-        principal_kind,
-        on_behalf_of,
     } = params;
-    task::spawn_blocking(move || -> (Result<Outcome, EngineError>, EgressMetrics) {
-        // The broker session (if any) is wrapped as a `BrokerEgress`, then composed with the
-        // box-direct bindings into a single `BoxEgress` (D8): a listed local name resolves
-        // box-direct, everything else forwards to the broker. The `io` port is wired whenever the
-        // request named any resource; a box-direct-only request opened no broker session.
-        let broker = session.map(|conn| Arc::new(BrokerEgress::new(conn, handle.clone(), timeout)));
-        let box_egress = config.io.any().then(|| {
-            Arc::new(BoxEgress::new(
-                Arc::clone(&local_resources),
-                local_client.clone(),
-                handle.clone(),
-                timeout,
-                broker,
-                tenant,
-                actor,
-                principal_kind,
-                on_behalf_of,
-            ))
-        });
-        let egress: Option<Arc<dyn Egress>> = box_egress.as_ref().map(|metered| {
-            // Upcast `Arc<BoxEgress>` → `Arc<dyn Egress>`; the turbofish pins the source type so the
-            // clone resolves before the coercion (the original `box_egress` stays for draining).
-            let dynamic: Arc<dyn Egress> = Arc::<BoxEgress>::clone(metered);
-            dynamic
-        });
-        // The HTTP front always runs the full-capability profile (the default) with no read-hook, so
-        // only `caps`, the egress port, and the cache namespace differ from the defaults.
-        let enabled_io = config.io.enabled_names();
+    task::spawn_blocking(move || -> Result<Outcome, EngineError> {
+        // The HTTP front always runs the full-capability profile (the default) with no read-hook and
+        // enables no composed capability, so only `caps` and the cache namespace differ from the
+        // defaults.
         let caps = CapabilitySet {
             allowed_hosts: &config.allowed_hosts,
             s3: config.s3.as_ref(),
             sys: config.sys.as_ref(),
-            io: &enabled_io,
+            io: &[],
         };
         let mut invocation = Invocation::inline(source.as_str(), &context_json).caps(caps);
         // Currency cascade (last two levels): per-request `config.currency` wins over the operator
@@ -464,21 +334,13 @@ pub(crate) async fn execute_blocking(
         if let Some(currency) = config.currency.as_deref().or(default_currency.as_deref()) {
             invocation = invocation.default_currency(currency);
         }
-        if let Some(port) = egress {
-            invocation = invocation.egress(port);
-        }
         if let Some(namespace) = cache_ns.as_deref() {
             invocation = invocation.cache_namespace(namespace);
         }
         if let Some(floor) = log_floor {
             invocation = invocation.log_level(floor);
         }
-        let outcome = host.run(invocation);
-        let metrics = box_egress.map_or_else(EgressMetrics::default, |metered| EgressMetrics {
-            backend: metered.drain_metrics(),
-            local: metered.drain_local(),
-        });
-        (outcome, metrics)
+        host.run(invocation)
     })
     .await
 }
@@ -488,9 +350,6 @@ mod tests;
 
 #[cfg(test)]
 mod log_mirror_tests;
-
-#[cfg(test)]
-mod request_io_tests;
 
 #[cfg(test)]
 mod partition_tests;
@@ -503,6 +362,3 @@ mod batch_tests;
 
 #[cfg(test)]
 mod execute_status_tests;
-
-#[cfg(test)]
-mod fail_closed_envelope_tests;

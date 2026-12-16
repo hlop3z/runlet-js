@@ -5,7 +5,6 @@
 //! syntax `422`).
 
 use super::{AppState, ExecRequest, RequestConfig, default_context, execute};
-use crate::broker::BrokerTransport;
 use axum::Json;
 use axum::body::to_bytes;
 use axum::extract::State;
@@ -19,7 +18,6 @@ use runlet_core::modules::ModuleRegistry;
 use runlet_core::pool::JsPool;
 use runlet_core::registry::ScriptRegistry;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -47,9 +45,6 @@ fn state() -> AppState {
         error_debug: false,
         limiter: Arc::new(Semaphore::new(8)),
         partition_limiter: None,
-        transport: BrokerTransport::None,
-        local_resources: Arc::new(HashMap::new()),
-        local_client: reqwest::Client::new(),
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: 8,
         access_token: None,

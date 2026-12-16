@@ -11,16 +11,12 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use tracing::warn;
 
-use runlet_core::engine::{Effect, EngineError, LogEntry};
-use runlet_core::errors::{ErrorCategory, ErrorEnvelope, ErrorOwner, ErrorSource};
-use runlet_core::host::ExecMetrics;
-use runlet_wire::BackendMetrics;
-
-use crate::broker::SessionError;
-use crate::local_io::LocalIoMetric;
 use crate::status::{Projected, project_envelope};
+use runlet_core::engine::{Effect, EngineError, LogEntry};
+use runlet_core::errors::ErrorEnvelope;
+use runlet_core::host::ExecMetrics;
 
-use super::{RAW_NULL, RespCfg, request_error};
+use super::{RAW_NULL, RespCfg};
 
 /// Metadata computed by Rust.
 #[derive(Debug, Serialize)]
@@ -43,10 +39,8 @@ pub(crate) struct Meta {
     /// Execution time in microseconds.
     pub(crate) exec_time_us: u128,
     /// Per-capability operation metrics, keyed by capability name — one entry per capability the
-    /// request actually used (empty ones omitted). `http`/`s3` come from the engine outcome, the
-    /// driver-backed capabilities from the egress adapter; every entry is the same per-op metric
-    /// shape (`meta.io.<name>`). The dynamic replacement for the former fixed `<cap>_requests`
-    /// fields (**BREAKING**, D8), so custom dev-registered capabilities meter identically.
+    /// request actually used (empty ones omitted). `http`/`s3` come from the engine outcome; every
+    /// entry is the same per-op metric shape (`meta.io.<name>`).
     pub(crate) io: BTreeMap<String, Value>,
 }
 
@@ -82,36 +76,13 @@ impl Meta {
         self
     }
 
-    /// Attaches the per-capability metrics into the dynamic `meta.io` map: `http`/`s3` from the
-    /// engine outcome, the broker-resolved capabilities (keyed by kind) from the egress adapter, and
-    /// the **box-direct** local calls (keyed by logical name, D8) from the local egress. Only
-    /// capabilities that actually ran get an entry.
-    pub(crate) fn with_metrics(mut self, metrics: ExecMetrics, egress: EgressMetrics) -> Self {
-        let EgressMetrics { backend, local } = egress;
+    /// Attaches the per-capability metrics (`http`/`s3`, from the engine outcome) into the dynamic
+    /// `meta.io` map. Only capabilities that actually ran get an entry.
+    pub(crate) fn with_metrics(mut self, metrics: ExecMetrics) -> Self {
         insert_io(&mut self.io, "http", metrics.http);
         insert_io(&mut self.io, "s3", metrics.s3);
-        insert_io(&mut self.io, "db", backend.db);
-        insert_io(&mut self.io, "mongo", backend.mongo);
-        insert_io(&mut self.io, "mail", backend.mail);
-        insert_io(&mut self.io, "redis", backend.redis);
-        insert_io(&mut self.io, "amq", backend.amq);
-        insert_io(&mut self.io, "auth", backend.auth);
-        for (name, ops) in local {
-            insert_io(&mut self.io, &name, ops);
-        }
         self
     }
-}
-
-/// The drained egress metrics for one execution: the broker's per-kind [`BackendMetrics`] plus the
-/// box-direct local per-op metrics keyed by logical name (byo-capabilities D8). Both feed the
-/// dynamic `meta.io` map.
-#[derive(Debug, Default)]
-pub(crate) struct EgressMetrics {
-    /// Broker-resolved per-capability metrics (keyed by kind: `db`/`redis`/…).
-    pub(crate) backend: BackendMetrics,
-    /// Box-direct local per-op metrics, keyed by logical resource name.
-    pub(crate) local: BTreeMap<String, Vec<LocalIoMetric>>,
 }
 
 /// Serializes a capability's per-op metrics into the `meta.io` map under `name`, skipping the
@@ -192,40 +163,6 @@ pub(crate) struct Envelope<'a> {
 /// Returns a reference to the pre-allocated `null` raw value.
 pub(crate) fn raw_null_ref() -> &'static RawValue {
     &RAW_NULL
-}
-
-/// Maps a [`SessionError`] (opening the broker session) to its classified envelope: a
-/// resolution failure is a caller fault, an unreachable/absent broker is a retryable operator
-/// fault (`EGRESS_UNAVAILABLE`), a protocol slip a non-retryable operator fault (`EGRESS_PROTOCOL`).
-/// The HTTP status is a *projection* of the envelope's `(retryable, owner)` (design D6) at the
-/// response site — shared by single-`/execute` (which sets the status) and per-item `/batch` (which
-/// renders the envelope inside a `200` batch).
-pub(crate) fn session_error_envelope(err: SessionError) -> ErrorEnvelope {
-    match err {
-        SessionError::Resolve { code, message } => request_error(&code, message),
-        SessionError::Unavailable(message) => ErrorEnvelope::new(
-            ErrorCategory::Runtime,
-            ErrorSource::Engine,
-            "EGRESS_UNAVAILABLE".to_owned(),
-            true,
-            ErrorOwner::Operator,
-        )
-        .with_message(message),
-        SessionError::Protocol(_raw) => ErrorEnvelope::new(
-            ErrorCategory::Runtime,
-            ErrorSource::Engine,
-            "EGRESS_PROTOCOL".to_owned(),
-            false,
-            ErrorOwner::Operator,
-        )
-        .with_message("egress protocol error".to_owned()),
-    }
-}
-
-/// Maps a [`SessionError`] to the single-`/execute` HTTP response, projecting the status from the
-/// envelope (`EGRESS_UNAVAILABLE ⇒ 503 + Retry-After`, `EGRESS_PROTOCOL ⇒ 409`, resolve ⇒ `400`).
-pub(crate) fn session_error_response(err: SessionError, meta: Meta, cfg: RespCfg) -> AxumResponse {
-    projected_error_response(session_error_envelope(err), meta, cfg)
 }
 
 /// Builds the success response, or a `MALFORMED_RESPONSE` error if the JS envelope

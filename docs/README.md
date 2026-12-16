@@ -25,9 +25,8 @@ Read these in order. Each one is short.
 1. **[Getting Started](01-getting-started.md)** — your very first script, and the
    shape of every answer.
 2. **[`http` — talk to the internet](02-api.md)** — fetch data from other websites.
-3. **[Build your own capability](03-capabilities.md)** — reach a database, cache, queue,
-   mail relay, or any service through the one primitive `$std.io.call(name, action, payload)`.
-   The three extension paths + the box-direct local shortcut. 🔌
+3. **[Reach a database or your own service](03-capabilities.md)** — reach a database, cache,
+   queue, mail relay, or any service: `http` to a local service, or build your own capability. 🔌
 4. **[`$` — Money & Exact Numbers](05-decimal.md)** — currency-safe money with `$("19.99",
    "USD")` (tax, penny-safe splits) plus `Decimal` for exact non-money math. Always on. 💵
 5. **[`s3` — signed upload/download links](06-s3.md)** — let a browser upload files
@@ -56,22 +55,17 @@ Read these in order. Each one is short.
 Your robot starts with **no** super-powers. You turn each one on by adding a
 little `config` to your message. That keeps things safe.
 
-There are **three** built-in super-powers:
+There are **two** built-in super-powers:
 
 | Super-power | What it does                          | Turn it on with          |
 | ----------- | ------------------------------------- | ------------------------ |
 | `http`      | Talk to other websites                | `config.allowed_hosts`   |
 | `s3`        | Signed upload/download links          | `config.s3`              |
-| `io`        | Talk to a named service or database   | `config.io: ["nickname"]` |
 
-Anything else — a database, a cache, a queue, a mail relay, your own service — you reach
-through the **one primitive** `$std.io.call("nickname", action, payload)` after listing the
-nickname in `config.io`. `config.io` is a **flat list of nicknames** (`["orders", "cache"]`).
-Each nickname points at a resource the grown-up (operator) set up — either a **co-located
-local service** bound in the box's config, or one held by a little key-keeper helper
-(the **broker**) that runs next to jsbox and does the actual connecting. The keys and passwords
-live there, never in your request and never in the robot's box. See
-**[Build your own capability](03-capabilities.md)**.
+Anything else — a database, a cache, a queue, a mail relay — lives in a small helper service the
+grown-up (operator) runs next to the robot. That helper holds the keys and passwords; your script
+just calls it with `http` (allowlist it as `"localhost:8000"`). The passwords never enter your
+request or the robot's box. See **[Reach a database or your own service](03-capabilities.md)**.
 
 (`$` / `$std.money` — currency-safe money — `$std.decimal` — exact numbers — `$std.datetime` — dates &
 times — and **`$std.crypto`** are the exceptions: they're **always on**, no config. Only
@@ -92,9 +86,8 @@ For builders and operators (a bit more advanced):
   [`openspec/specs/`](../openspec/specs/) (capabilities, execution, resilience, registries,
   observability). Browse with `openspec list --specs` / `openspec show <name>`.
 - **Design notes (rationale)** — the architecture deep-dives, the "why": [resilience](design/resilience.md)
-  (timeouts, bulkheads, circuit breaker), [resource egress](design/resource-egress.md)
-  (the three built-ins, the egress broker, box-direct local egress, and why credentials
-  never enter the box), [network fabric](design/network-fabric.md) (remote broker over QUIC),
+  (timeouts, bulkheads, fairness), [composable core](design/composable-core.md)
+  (the two built-ins and composing your own capability),
   [multitenant trust](design/multitenant-trust.md) (trusted-identity mode),
   [pooled capabilities](design/pooled-capabilities.md) (PgBouncer),
   [script registry](design/script-registry.md), and

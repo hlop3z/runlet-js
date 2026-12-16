@@ -1,18 +1,16 @@
 //! runlet: A sandboxed JS execution service powered by `QuickJS` (HTTP front for `runlet-core`).
 
 mod authz;
-mod broker;
 mod config;
 mod contract;
+mod ct;
 mod events;
 mod handler;
 mod identity;
-mod local_io;
 mod quota;
 mod status;
 mod telemetry;
 
-use std::collections::HashMap;
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,7 +32,6 @@ use runlet_core::partition::PartitionLimiter;
 use runlet_core::pool::JsPool;
 use runlet_core::registry::ScriptRegistry;
 
-use crate::broker::BrokerTransport;
 use crate::config::Config;
 use crate::contract::ContractVerifier;
 use crate::handler::{AppState, TrustedRuntime};
@@ -71,7 +68,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     });
 
     // Install `aws-lc-rs` as the single process-wide rustls provider — reused by every TLS
-    // path (`db` SSL, `redis` rediss://, `amq` amqps://) so the binary links one crypto
+    // path (the `http`/`s3` clients, the contract JWKS fetch) so the binary links one crypto
     // stack. `Err` just means a default was already installed; either way we're set.
     if aws_lc_rs::default_provider().install_default().is_err() {
         tracing::warn!("rustls crypto provider was already installed");
@@ -185,42 +182,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             "per-partition fairness: {per_partition} concurrent/partition across {partition_buckets} buckets"
         );
     }
-    // The egress broker transport. Driver-backed capabilities (`db`/`mongo`/`mail`/`redis`/`amq`/
-    // `auth`) route to the broker — over a local UDS or a remote QUIC link — which holds the drivers
-    // + credentials; the box links no driver. Built before the engine config moves into the pool.
-    let transport =
-        BrokerTransport::from_config(config.broker_socket.as_deref(), config.broker_quic.as_ref())?;
-    match transport.label() {
-        "none" => info!("no egress broker: driver-backed capabilities are unavailable"),
-        label => info!(transport = label, "egress broker configured"),
-    }
-
-    // Box-direct local egress bindings (byo-capabilities D8): logical name → co-located loopback
-    // endpoint, validated loopback-only by the boot guard above. A shared `reqwest` client (reusing
-    // the process rustls/aws-lc-rs stack) POSTs the `{action, payload}` envelope; an empty map means
-    // every `io` name forwards to the broker.
-    let local_resources: Arc<HashMap<String, String>> = Arc::new(
-        config
-            .local_resources
-            .iter()
-            .map(|(name, resource)| (name.clone(), resource.url.clone()))
-            .collect(),
-    );
-    if !local_resources.is_empty() {
-        info!(
-            "box-direct local egress: {} binding(s)",
-            local_resources.len()
-        );
-    }
-    let local_client = reqwest::Client::builder().build()?;
-
     let registry = Arc::new(script_registry);
     // The callable logic host owns the pool + engine limits; the HTTP front is one consumer of it
     // (a non-HTTP scheduler could be another). It drives no I/O itself. The box ships **zero**
-    // capability defs (byo-capabilities D1): the three built-ins `http`/`s3`/`io` are in-engine, not
-    // defs. A script reaches a logical resource via `io.call(name, …)`, which the mux routes to the
-    // box-direct local endpoint (if the operator declared one) or the per-request broker egress
-    // fallback; driver-backed capabilities are **user-composed** `CapabilityDef`s, not shipped.
+    // capability defs: the built-ins `http`/`s3` are in-engine, and driver-backed capabilities are
+    // **user-composed** `CapabilityDef`s in an embedder's own binary — so the stock server exposes
+    // no `$std.io`.
     let host = LogicHost::builder(
         js_pool,
         Arc::clone(&registry),
@@ -263,9 +230,6 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         error_debug: config.error_debug,
         limiter: Arc::new(Semaphore::new(max_concurrent)),
         partition_limiter,
-        transport,
-        local_resources,
-        local_client,
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: max_concurrent,
         access_token,

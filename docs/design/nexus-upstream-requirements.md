@@ -60,7 +60,7 @@ for this request** — selected and authorized upstream (an acting-scoped grant)
 
 Related: `docs/design/multitenant-trust.md` (decision D3; the acting-org gate).
 
-## N6 — the edge must propagate a W3C `traceparent` so edge→box→`fabricd` is one trace
+## N6 — the edge must propagate a W3C `traceparent` so edge→box is one trace
 
 `runlet` emits an OpenTelemetry span per `/execute` (tenant/user/plan as span **attributes**, never
 metric labels) and exports it OTLP to a collector. For a request's trace to span the whole path,
@@ -70,7 +70,7 @@ edge's sample decision).
 
 - **Why:** without a propagated `traceparent`, each box starts its own orphan root span — traces
   still work but cannot be tied back to the edge request or correlated across hops. With it, one
-  trace id threads edge → box → (later) `fabricd`.
+  trace id threads edge → box.
 - **Contract:** the edge SHALL inject `traceparent` per the W3C Trace Context spec on requests it
   forwards to the box; it makes the head sampling decision. The box does no tail sampling (that is
   the collector's job).

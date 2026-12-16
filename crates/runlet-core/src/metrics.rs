@@ -1,7 +1,7 @@
 //! Process-wide observability counters, rendered as Prometheus text at `GET /metrics`.
 //!
 //! Dependency-free: a flat set of atomic counters incremented on each request's terminal
-//! outcome, plus point-in-time gauges (bulkhead permits, breaker trips) read at scrape
+//! outcome, plus point-in-time gauges (bulkhead permits, bytecode cache) read at scrape
 //! time. `Relaxed` ordering is fine — these are monotonic counters with no cross-counter
 //! invariant a reader depends on. Shared via `Arc` in `AppState`.
 
@@ -112,62 +112,32 @@ fn bucket_labels(extra: &str, le: &str) -> String {
     }
 }
 
-/// A metered capability, used to route a per-op latency observation to the right
-/// histogram. Mirrors the `meta.<cap>_requests` families.
+/// A metered in-engine capability, used to route a per-op latency observation to the right
+/// histogram. Mirrors the `meta.io.<cap>` entries.
 #[derive(Debug, Clone, Copy)]
 pub enum Capability {
-    /// `db` (Postgres-family).
-    Db,
-    /// `mongo` (document database).
-    Mongo,
     /// `http` (outbound HTTP).
     Http,
-    /// `mail` (SMTP).
-    Mail,
     /// `s3` (object-store presign/usage).
     S3,
-    /// `redis`.
-    Redis,
-    /// `amq` (`RabbitMQ`).
-    Amq,
-    /// `auth` (OIDC/IAM).
-    Auth,
 }
 
 /// Per-capability operation-latency histograms, one per [`Capability`]. Rendered as a
 /// single Prometheus family keyed by a `capability` label.
 #[derive(Debug, Default)]
 struct CapabilityLatencies {
-    /// `db` op latency.
-    db: LatencyHistogram,
-    /// `mongo` op latency.
-    mongo: LatencyHistogram,
     /// `http` request latency.
     http: LatencyHistogram,
-    /// `mail` op latency.
-    mail: LatencyHistogram,
     /// `s3` op latency.
     s3: LatencyHistogram,
-    /// `redis` op latency.
-    redis: LatencyHistogram,
-    /// `amq` op latency.
-    amq: LatencyHistogram,
-    /// `auth` op latency.
-    auth: LatencyHistogram,
 }
 
 impl CapabilityLatencies {
     /// The histogram for `cap`.
     const fn histogram(&self, cap: Capability) -> &LatencyHistogram {
         match cap {
-            Capability::Db => &self.db,
-            Capability::Mongo => &self.mongo,
             Capability::Http => &self.http,
-            Capability::Mail => &self.mail,
             Capability::S3 => &self.s3,
-            Capability::Redis => &self.redis,
-            Capability::Amq => &self.amq,
-            Capability::Auth => &self.auth,
         }
     }
 
@@ -175,19 +145,10 @@ impl CapabilityLatencies {
     /// `# TYPE` header then every capability's series carrying a `capability="…"` label.
     fn render(&self) -> String {
         let name = "runlet_capability_op_duration_seconds";
-        let series: Vec<String> = [
-            ("db", &self.db),
-            ("mongo", &self.mongo),
-            ("http", &self.http),
-            ("mail", &self.mail),
-            ("s3", &self.s3),
-            ("redis", &self.redis),
-            ("amq", &self.amq),
-            ("auth", &self.auth),
-        ]
-        .into_iter()
-        .map(|(label, hist)| hist.render_series(name, &format!("capability=\"{label}\"")))
-        .collect();
+        let series: Vec<String> = [("http", &self.http), ("s3", &self.s3)]
+            .into_iter()
+            .map(|(label, hist)| hist.render_series(name, &format!("capability=\"{label}\"")))
+            .collect();
         format!(
             "# HELP {name} Per-capability operation latency.\n# TYPE {name} histogram\n{body}\n",
             body = series.join("\n"),
@@ -282,14 +243,12 @@ impl Metrics {
     }
 
     /// Renders the Prometheus text exposition (v0.0.4). `bulkhead_available` /
-    /// `bulkhead_total` are the live semaphore permits; `breaker_trips` is the cumulative
-    /// circuit-breaker open count; `cache` is a snapshot of the compiled-bytecode cache (all
-    /// read at scrape time, not stored here).
+    /// `bulkhead_total` are the live semaphore permits; `cache` is a snapshot of the
+    /// compiled-bytecode cache (all read at scrape time, not stored here).
     pub fn render(
         &self,
         bulkhead_available: usize,
         bulkhead_total: usize,
-        breaker_trips: u64,
         cache: BytecodeCacheStats,
     ) -> String {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
@@ -310,9 +269,6 @@ impl Metrics {
              # TYPE runlet_overload_total counter\n\
              runlet_overload_total{{scope=\"global\"}} {overload_global}\n\
              runlet_overload_total{{scope=\"partition\"}} {overload_partition}\n\
-             # HELP runlet_db_breaker_trips_total Cumulative db circuit-breaker open transitions.\n\
-             # TYPE runlet_db_breaker_trips_total counter\n\
-             runlet_db_breaker_trips_total {breaker_trips}\n\
              # HELP runlet_bulkhead_permits_available Free global bulkhead permits right now.\n\
              # TYPE runlet_bulkhead_permits_available gauge\n\
              runlet_bulkhead_permits_available {bulkhead_available}\n\
@@ -370,7 +326,7 @@ mod tests {
     #[test]
     fn renders_zeroed_registry() {
         let metrics = Metrics::default();
-        let text = metrics.render(6, 6, 0, NO_CACHE);
+        let text = metrics.render(6, 6, NO_CACHE);
         assert!(
             text.contains("runlet_executions_total{outcome=\"success\"} 0"),
             "success line present and zeroed"
@@ -391,7 +347,7 @@ mod tests {
             misses: 4,
             stored: 2,
         };
-        let text = metrics.render(1, 1, 0, stats);
+        let text = metrics.render(1, 1, stats);
         assert!(
             text.contains("runlet_bytecode_cache_entries 3"),
             "entries gauge"
@@ -411,13 +367,13 @@ mod tests {
         metrics.record_engine_error(&EngineError::MemoryLimit);
         metrics.record_rejection();
         metrics.record_overload_partition();
-        let text = metrics.render(5, 6, 2, NO_CACHE);
+        let text = metrics.render(5, 6, NO_CACHE);
         assert!(text.contains("runlet_executions_total{outcome=\"success\"} 2"));
         assert!(text.contains("runlet_executions_total{outcome=\"timeout\"} 1"));
         assert!(text.contains("runlet_executions_total{outcome=\"memory_limit\"} 1"));
         assert!(text.contains("runlet_rejections_total 1"));
         assert!(text.contains("runlet_overload_total{scope=\"partition\"} 1"));
-        assert!(text.contains("runlet_db_breaker_trips_total 2"));
+        assert!(!text.contains("breaker_trips"));
         assert!(text.contains("runlet_bulkhead_permits_available 5"));
     }
 
@@ -428,7 +384,7 @@ mod tests {
         metrics.observe_execution(3_000); // 3ms  -> le="0.005" and up
         metrics.observe_execution(80_000); // 80ms -> le="0.1" and up
         metrics.observe_execution(50_000_000); // 50s -> only +Inf
-        let text = metrics.render(1, 1, 0, NO_CACHE);
+        let text = metrics.render(1, 1, NO_CACHE);
         // le="0.005" has counted the 3ms observation only.
         assert!(
             text.contains("runlet_execution_duration_seconds_bucket{le=\"0.005\"} 1"),
@@ -452,10 +408,10 @@ mod tests {
     #[test]
     fn capability_latency_is_labeled() {
         let metrics = Metrics::default();
-        metrics.observe_op(Capability::Db, 4_000); // 4ms
-        metrics.observe_op(Capability::Db, 4_000);
+        metrics.observe_op(Capability::S3, 4_000); // 4ms
+        metrics.observe_op(Capability::S3, 4_000);
         metrics.observe_op(Capability::Http, 120_000); // 120ms
-        let text = metrics.render(1, 1, 0, NO_CACHE);
+        let text = metrics.render(1, 1, NO_CACHE);
         // One HELP/TYPE header for the whole family, series carry a `capability` label.
         assert_eq!(
             text.matches("# TYPE runlet_capability_op_duration_seconds histogram")
@@ -464,18 +420,16 @@ mod tests {
             "exactly one TYPE line for the family"
         );
         assert!(text.contains(
-            "runlet_capability_op_duration_seconds_bucket{capability=\"db\",le=\"0.005\"} 2"
+            "runlet_capability_op_duration_seconds_bucket{capability=\"s3\",le=\"0.005\"} 2"
         ));
-        assert!(text.contains("runlet_capability_op_duration_seconds_count{capability=\"db\"} 2"));
+        assert!(text.contains("runlet_capability_op_duration_seconds_count{capability=\"s3\"} 2"));
         assert!(text.contains(
             "runlet_capability_op_duration_seconds_bucket{capability=\"http\",le=\"0.1\"} 0"
         ));
         assert!(text.contains(
             "runlet_capability_op_duration_seconds_bucket{capability=\"http\",le=\"0.25\"} 1"
         ));
-        // Untouched capabilities still emit a (zeroed) series.
-        assert!(
-            text.contains("runlet_capability_op_duration_seconds_count{capability=\"auth\"} 0")
-        );
+        // Only the in-engine capabilities have a series.
+        assert!(!text.contains("capability=\"db\""));
     }
 }

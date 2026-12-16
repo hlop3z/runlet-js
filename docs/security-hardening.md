@@ -13,16 +13,15 @@ the **attack** it closes, and the **control**. Status is tracked here as work la
    `allowed_hosts`). Today: **no authN in jsbox**; relies entirely on a gateway/NetworkPolicy.
 2. **Script → host process** — QuickJS sandbox (mem/stack/timeout/op caps; `eval`/`Proxy`
    removed). Design is trending toward *untrusted, customer-authored* scripts.
-3. **Script-chosen target → outside world** — `http`/`s3` SSRF-guarded (script picks URL);
-   `$std.io.call` targets are operator-controlled (the script names a logical nickname, never a host),
-   so they carry no SSRF surface — the box resolves the name box-direct (loopback-only) or via the
-   broker.
+3. **Script-chosen target → outside world** — `http` is SSRF-guarded (script picks URL); `s3`
+   targets come from the caller's `config.s3`. A composed `CapabilityDef` declares its `Trust`
+   (`ScriptControlled` ⇒ the framework applies the same SSRF guard).
 
-> **byo-capabilities note.** The driver capabilities referenced in the historical log below
-> (`mail.rs`, `db`/`redis`/`amq`/`auth`) have since moved **out of the box** to the reference
-> broker (sibling repo). The box now ships only three in-engine built-ins (`http`, `s3`, `io`);
-> the SSRF/boot-guard controls recorded here remain in the box and were extended for the
-> `http` targeted-local allowlist + the box-direct loopback boot guard.
+> **Note.** The driver capabilities referenced in the historical log below (`mail.rs`,
+> `db`/`redis`/`amq`/`auth`) are no longer in the box, and the egress broker / box-direct
+> `local_resources` path was removed on `drop-egress-broker`. The box ships only two in-engine
+> built-ins (`http`, `s3`); the SSRF controls recorded here remain and were extended for the
+> `http` targeted-local (`host:port`) allowlist.
 
 ## Work items
 

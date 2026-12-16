@@ -49,11 +49,10 @@ flag while building its own app-level graceful shutdown.)
 
 > **Resolved** per this item's own proposal: `Invocation` is now `#[non_exhaustive]` with a
 > constructor + builder — `Invocation::inline(source, ctx)` / `Invocation::registered(key, ctx)`,
-> then chainable `.profile(p)`, `.caps(c)`, `.resource(r)`,
-> `.cache_namespace(ns)`, all defaulting the rest (profile `Full`, `CapabilitySet::NONE`, the
-> egress `None`, global cache namespace). Additive fields are now backward-compatible —
-> the change landed alongside the new `resource` egress field (`docs/design/resource-egress.md`)
-> precisely so that field addition wouldn't be another silent break. **One-time migration:**
+> then chainable `.profile(p)`, `.caps(c)`, `.cache_namespace(ns)`, `.log_level(l)`,
+> `.default_currency(c)`, all defaulting the rest (profile `Full`, `CapabilitySet::NONE`, global
+> cache namespace). Additive fields are now backward-compatible. (The per-invocation egress field
+> this item originally shipped alongside was removed again on `drop-egress-broker` — see item 9.) **One-time migration:**
 > external consumers must switch their `Invocation { … }` literals to the builder (the binary's
 > own `handler.rs` is converted).
 
@@ -152,7 +151,8 @@ resolver without forking the concrete types).
 split out of `runlet-core` into a new **`fabric-backends`** crate, and the egress wire contract
 (the `Egress` trait, `EgressError`, the error taxonomy, the circuit breaker, the metric collector)
 into a new leaf **`runlet-wire`** crate. `runlet-core` now links **no** network driver even with
-`full`; it keeps only the JS wrappers + the engine seam (see `docs/design/resource-egress.md`).
+`full`; it keeps only the JS wrappers + the engine seam. (Superseded: `fabric-backends` and
+`runlet-wire` are gone — see item 9.)
 
 **Consumer impact:**
 - **Deterministic-only embedders (reactive-database-pg, `default-features = false`): unaffected.**
@@ -184,11 +184,32 @@ LogicHost::new(pool, registry, settings)
 **Action:** drop the two arguments at your `LogicHost::new` call site. Nothing else in the blessed
 surface changed — `Invocation`, `CapabilitySet`, `Outcome`, and `Egress`/`EgressError` (still
 `runlet_core::egress`) are unchanged. If you wired a breaker only to pass
-it here, you can delete it; resilience for driver egress now lives in `fabricd`.
+it here, you can delete it.
 
 **Also (Step 5, driver-feature consumers only):** the operator credential table + name→config
-resolution moved out of the request/box into `fabricd`. The box sends logical names only and holds
-no credentials; there is no in-process driver path. See `docs/design/resource-egress.md`.
+resolution moved out of the box. (Superseded by item 9: the broker is gone too.)
+
+## 9. Egress broker removed; `runlet-wire` folded into core — **breaking, action required** *(2026-12-16, `drop-egress-broker`)*
+
+> Affects consumers that imported `runlet_wire`, wired a fallback egress, or set `Invocation`'s
+> egress. Deterministic-only embeds that use only `LogicHost`/`Invocation`/`CapabilitySet`/
+> `Outcome` are unaffected.
+
+**What changed:**
+- The `runlet-wire` crate is deleted. `Egress` + `EgressError` live in `runlet_core::egress`; the
+  error taxonomy (`ErrorOwner`/`Fault`/`DynamicFault`) lives in `runlet_core::errors`. The wire
+  framing, QUIC transport, `CircuitBreaker` and the shared `ct_eq` are gone.
+- `LogicHostBuilder::fallback_egress(...)` and `Invocation::egress(...)` are removed. There is no
+  fallback route: every `CapabilityDef` must bind its backend with `.with_backend(egress)`, or
+  `build()` fails with `RegistryError::MissingBackend(name)`.
+- `CapabilityRegistry::build(defs)` takes no fallback argument.
+- A call to a name that is not registered **and** enabled (`CapabilitySet.io`) fails
+  `RESOURCE_NOT_FOUND` (it used to reach the fallback, or `EGRESS_UNAVAILABLE`).
+- `$std.io` is injected only when at least one registered def is enabled for the invocation.
+
+**Action:** replace `use runlet_wire::…` with `runlet_core::egress::{Egress, EgressError}` /
+`runlet_core::errors::…`; delete any `.fallback_egress(...)` / `.egress(...)` calls; give every
+`CapabilityDef` a backend.
 
 ---
 

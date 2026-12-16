@@ -5,13 +5,7 @@ A sandboxed JavaScript execution engine built in Rust. Send a JS handler functio
 Powered by QuickJS (via rquickjs), axum, and mimalloc.
 
 > 🧒 **New here?** Start with the friendly, beginner-first guide in **[`docs/`](docs/README.md)** —
-> it explains `http`, `db`, `mail`, `s3`, and how to handle money/decimals in plain language.
-
-The driver-backed capabilities are brokered by the **egress broker** (reference
-implementation: `fabricd`), which lives
-in its own repo: [github.com/hlop3z/fabricd](https://github.com/hlop3z/fabricd). This repo is
-fully independent of it — `fabricd` implements the wire contract defined here
-(`crates/runlet-wire`) and can be replaced by anything else that speaks it.
+> it explains `http`, `s3`, and how to handle money/decimals in plain language.
 
 ## [Docker](https://github.com/hlop3z/runlet-js/pkgs/container/runlet-js)
 
@@ -49,23 +43,18 @@ POST /execute
   "script": "function handler(ctx) { return json({ greeting: 'hello ' + ctx.name }, null); }",
   "context": { "name": "Alice" },
   "config": {
-    "allowed_hosts": ["api.example.com"],
-    "io": ["orders", "cache"]
+    "allowed_hosts": ["api.example.com"]
   }
 }
 ```
 
-The box ships **three in-engine built-ins** — `http` (script-controlled URL, SSRF-guarded), `s3`
-(pure signing), and `io` (operator-named logical egress). Any other capability (a database, cache,
-queue, mail relay, …) is reached through the one primitive `$std.io.call(name, action, payload)` and is
-**user-composed** — see the guide [Build your own capability](docs/03-capabilities.md), with a
-runnable fork-me example at [`examples/kv-capability`](examples/kv-capability/src/main.rs)
-(`cargo run -p kv-capability`). `config.io`
-is a **flat allowlist of logical names** (`["orders","cache"]`); the box is kind-blind and forwards
-only the names. Each name resolves either **box-direct** to an operator-declared co-located loopback
-endpoint (`local_resources` config) or through a **broker** that
-holds the credentials — the runlet server holds no remote endpoint or password. `http`
-(`allowed_hosts`) and `s3` stay script-controlled/in-engine and keep their inline config.
+The box ships **two in-engine built-ins** — `http` (script-controlled URL, SSRF-guarded) and `s3`
+(signing). Any other service (a database, cache, queue, mail relay, …) is reached over `$std.http`
+to a co-located service you run and allowlist by `host:port` — the box holds no driver and no
+credential. Embedding `runlet-core` as a library, you can instead compile your own capability into
+your binary — see [Build your own capability](docs/03-capabilities.md), with a runnable fork-me
+example at [`examples/kv-capability`](examples/kv-capability/src/main.rs)
+(`cargo run -p kv-capability`).
 
 | Field                  | Required | Description                                                              |
 | ---------------------- | -------- | ------------------------------------------------------------------------ |
@@ -73,7 +62,6 @@ holds the credentials — the runlet server holds no remote endpoint or password
 | `key`                  | one of   | Registered-script key (see [Registered scripts](#registered-scripts))    |
 | `context`              | no       | JSON object passed as `ctx` to the handler                               |
 | `config.allowed_hosts` | no       | Hosts the script can reach via `$std.http.*` (`["*"]` = any, `[]` = disabled). A `host:port` entry (e.g. `localhost:8000`) lifts the private-IP block for that exact target only — the production-safe way to reach a co-located service |
-| `config.io`            | no       | Flat allowlist of logical resource names, e.g. `["orders","cache"]` — resolved operator-side (box-direct or broker), no creds. A name not listed is rejected `RESOURCE_NOT_FOUND` |
 | `config.s3`            | no       | S3/R2/MinIO connection for presigned URLs (in-engine; omit to disable `$std.s3.*`) |
 | `config.sys`           | no       | `$std.env` / `$std.secrets` context                                      |
 
@@ -97,8 +85,8 @@ holds the credentials — the runlet server holds no remote endpoint or password
 ```
 
 Always `{data, error, meta}`. The handler controls `data` and `error` via the `json()`
-bridge. `meta.io` carries one entry per capability the request actually used — `http`, `s3`,
-or a logical `$std.io.call` nickname — each an array of that capability's per-operation metrics;
+bridge. `meta.io` carries one entry per capability the request actually used — `http` or `s3`
+— each an array of that capability's per-operation metrics;
 capabilities that made no calls are omitted (so `io` is `{}` for a pure-compute run). On a **system-generated** failure, `error` is a structured envelope —
 `{ type, source, code, message, retryable, owner, details?, debug? }` — that a client can
 branch on without parsing strings; `meta.trace_id` correlates it with server logs. See
@@ -200,64 +188,6 @@ locking, so items stay pure and nothing waits on anything:
 - **Fully backward compatible.** A batch body with no `before`/`shared`/`after` behaves exactly
   as before and its response carries no `summary`/`summary_error`.
 
-### Logical resources (`config.io`)
-
-Driver-backed capabilities are addressed by **logical name**, not inline connection
-config. The runlet server links no database/mail/broker driver and **holds no
-credentials** — the operator declares each named resource once in the **egress
-broker's** config (`fabricd.json`, or the path in `FABRICD_CONFIG`), in its
-`resources` table (an internally-tagged object: `kind` selects the capability, the rest
-is that driver's config; an optional `tenant` scopes the binding to one workspace in
-trusted-identity mode):
-
-```json
-{
-  "resources": {
-    "orders-db": { "kind": "db", "host": "pg", "user": "app", "password": "secret", "database": "shop" },
-    "cache":     { "kind": "redis", "url": "redis://cache:6379/0" }
-  }
-}
-```
-
-Alongside `resources`, `fabricd.json` takes the `db` resilience knobs (it owns the driver
-connections): `max_statement_timeout_ms` (Tier 0 ceiling clamping any db resource's
-`statement_timeout_ms`; `0` = no clamp) and `db_breaker_threshold` /
-`db_breaker_cooldown_ms` (Tier 3 per-target circuit breaker — after N consecutive connect
-failures to a `host:port`, further `db` calls fast-fail `DB_CIRCUIT_OPEN` for the cool-down
-instead of waiting on the connect timeout; `0` = off, cool-down default 5000 ms). See
-[`docs/design/resilience.md`](docs/design/resilience.md). An optional `metrics_listen`
-(e.g. `"127.0.0.1:9090"`) exposes the daemon's own Prometheus counters —
-`fabricd_db_breaker_trips_total` and `fabricd_auth_failures_total` — as a plaintext
-`GET /metrics`; omit it for no listener, and never expose it publicly.
-
-The runlet server config carries only the broker **transport**: `broker_socket` (local
-Unix socket, the default deployment) or `broker_quic` (remote broker over QUIC) — see
-[Configuration](#configuration). A request then lists, as a **flat allowlist of logical
-names**, the resources it may use, and reaches them with `$std.io.call(name, action, payload)`:
-
-```json
-{ "config": { "io": ["orders", "cache"] } }
-```
-
-The name gates egress: `$std.io.call("orders", …)` is allowed only if `"orders"` is in the
-allowlist, else the call is rejected `RESOURCE_NOT_FOUND` before any I/O. A listed name
-resolves either **box-direct** — when the operator bound it to a co-located loopback endpoint
-in the box's global `local_resources` map — or through the **broker** (`fabricd`), which
-resolves the name to a kind/endpoint/credentials. Naming a broker-resolved resource when no
-broker transport is configured is a `503` `EGRESS_UNAVAILABLE`. This is the trust boundary: a
-(possibly compromised) caller can only reach operator-provisioned resources and never sees an
-endpoint or a credential. Box-direct bindings are loopback-only (a remote target must go
-through a broker; the boot guard refuses a non-loopback binding):
-
-```json
-{ "local_resources": { "pricing": { "url": "http://localhost:8080" } } }
-```
-
-Both paths carry the identical `{action, payload}` envelope, so a name can move between
-box-direct and broker resolution with no script change. Design + the three extension paths:
-[`docs/03-capabilities.md`](docs/03-capabilities.md),
-[`docs/design/resource-egress.md`](docs/design/resource-egress.md).
-
 ### Registered scripts
 
 Instead of sending source on every call, deploy scripts as files and execute them by
@@ -324,7 +254,6 @@ flapping database without parsing logs:
 | `runlet_executions_total`               | counter   | `outcome` (`success`, `script_error`, `capability_error`, `timeout`, `memory_limit`, `malformed_response`, `internal_error`) | Executions by terminal outcome.                                                 |
 | `runlet_rejections_total`               | counter   | —                                                                                                                            | Requests rejected before execution (bad body, routing, oversized).              |
 | `runlet_overload_total`                 | counter   | `scope` (`global`, `partition`)                                                                                              | Requests shed by the bulkhead (Tier 1) / partition cap (Tier 5).                |
-| `runlet_db_breaker_trips_total`         | counter   | —                                                                                                                            | Cumulative db circuit-breaker open transitions (Tier 3). The breaker runs in `fabricd` (it owns the driver connections), so this box-side series stays present but reports `0` — scrape `fabricd_db_breaker_trips_total` from `fabricd`'s `metrics_listen` endpoint for the live counter. |
 | `runlet_bulkhead_permits_available`     | gauge     | —                                                                                                                            | Free global bulkhead permits right now.                                         |
 | `runlet_bulkhead_permits_total`         | gauge     | —                                                                                                                            | Configured global bulkhead capacity.                                            |
 | `runlet_execution_duration_seconds`     | histogram | `le`                                                                                                                         | Execution wall-clock latency (`_bucket`/`_sum`/`_count`; executions that ran).  |
@@ -464,42 +393,22 @@ add-on. The in-engine guard is the first line; a **network-layer egress control*
 netns / egress proxy) is the recommended independent second line at deploy time (see
 `docs/security-hardening.md`) — defense in depth, not a replacement.
 
-### $std.io.call(name, action, payload) — logical egress
+### Reaching a database or other service
 
-`$std.io.call` is the **one primitive** for reaching a database, cache, queue, mail relay, or any
-service. `name` is a logical resource nickname the request lists in its `config.io` allowlist;
-`action` and `payload` are opaque to the box and forwarded verbatim. It returns the parsed JSON
-the resource answers, or **throws** a `__runlet`-tagged error (`RESOURCE_NOT_FOUND` for a
-nickname absent from the allowlist; a capability code otherwise — see `docs/99-errors.md`).
+The box ships no database, cache, queue or mail driver. Run a small service next to the box that
+holds the driver and the credentials, allowlist it by `host:port`, and call it with `$std.http`:
 
 ```js
+// config: { "allowed_hosts": ["localhost:8000"] }
 function handler(ctx) {
-  // A database served by the reference broker: the broker maps "orders" to Postgres.
-  var users = $std.io.call("orders", "query", {
-    sql: "SELECT id, name FROM users WHERE active = $1",
-    params: [true],
-  });
-  // users = { columns: [...], rows: [...], row_count: 1, truncated: false }
-
-  // A cache served box-direct from a co-located loopback service.
-  $std.io.call("cache", "set", { key: "u:" + ctx.user_id, value: "1", ttl: 60 });
-
-  return json(users.rows, null);
+  var users = $std.http.post("http://localhost:8000/users/active", { limit: 10 });
+  return json(users.data, null);
 }
 ```
 
-A nickname resolves one of two ways, both carrying the **identical** `{action, payload}`
-envelope so a service can move between them with no script change:
-
-- **Box-direct** — bound to a co-located loopback endpoint in the box's global `local_resources`
-  config; the box POSTs the envelope over plain HTTP, no broker. Loopback-only (boot-guard
-  enforced).
-- **Broker** — resolved by the egress broker, which holds the driver + credentials
-  (the box holds none). See [Logical resources](#logical-resources-configio).
-
-Driver-backed capabilities (Postgres, Redis, RabbitMQ/NATS, SMTP, OIDC/IAM, …) are **not shipped**
-in the box — compose your own `CapabilityDef`, run the reference broker, or reach a local service
-box-direct. The three extension paths + the box-direct shortcut are the whole story in
+A named `host:port` entry is the one target that bypasses the private-IP block (no `debug`
+needed); every other `http` guard still applies. Embedding `runlet-core` as a library, you can
+instead compile a driver into your own binary as a `CapabilityDef` — see
 [`docs/03-capabilities.md`](docs/03-capabilities.md).
 
 ### $std.s3.upload_url / $std.s3.download_url / $std.s3.upload_form / $std.s3.sign_url
@@ -538,8 +447,7 @@ internal one. The sandboxed script cannot set `endpoint`; only operator config c
 > the server config to relax this (see [Configuration](#configuration)); never in production.
 
 `config.s3` (trusted, caller-supplied in the request — the sandboxed script can never
-set the endpoint; unlike the driver-backed capabilities it stays in-engine, so it is
-**not** a broker resource). Works with any SigV4 store — AWS S3, Cloudflare R2,
+set the endpoint). Works with any SigV4 store — AWS S3, Cloudflare R2,
 MinIO, Backblaze B2, DigitalOcean Spaces:
 
 ```json
@@ -872,8 +780,7 @@ Optional `config.json` in the working directory. All fields have defaults:
     "max_ops": 1500,
     "max_concurrent_executions": 0
   },
-  "scripts_dir": "scripts",
-  "broker_socket": "/tmp/fabricd.sock"
+  "scripts_dir": "scripts"
 }
 ```
 
@@ -898,9 +805,6 @@ Optional `config.json` in the working directory. All fields have defaults:
 | `modules_dir`                  | _(unset)_     | Directory of injectable ES modules for handler `import`. Unset = `import` never resolves. See [ES modules](#es-modules-import--export).                                                                                                                                                                                        |
 | `access_token`                 | _(unset)_     | Shared-secret bearer token gating `/execute` (constant-time compared); `/health` and `/metrics` stay open. Required on a non-loopback bind unless `allow_unauthenticated` is set.                                                                                                                                               |
 | `allow_unauthenticated`        | `false`       | Explicit opt-out: allow a non-loopback bind with no `access_token` (auth terminated upstream). Without it, an exposed tokenless bind **refuses to start** (fail-closed).                                                                                                                                                        |
-| `broker_socket`                | _(unset)_     | Path to the egress broker's Unix socket. **Required for any broker-resolved `io` resource** — the broker holds the `resources` credential table; the box only forwards `config.io` names. Unset + a broker request ⇒ `503 EGRESS_UNAVAILABLE`.                                  |
-| `broker_quic`                  | _(unset)_     | Remote broker over QUIC (alternative to `broker_socket`): `{ replicas, server_name, server_cert_pin, auth_token \| auth_token_file }`. The box pins the daemon cert by SHA-256 fingerprint and presents an auth token. See [`docs/design/network-fabric.md`](docs/design/network-fabric.md).                                |
-| `local_resources`              | _(none)_      | Box-direct `io` bindings: logical name → `{ url }` co-located **loopback** endpoint the box POSTs the `{action, payload}` envelope to directly (no broker). Loopback/private only — the boot guard refuses a remote binding. A listed `config.io` name bound here resolves box-direct; any other forwards to the broker.        |
 | `trusted`                      | _(off)_       | Trusted-identity ("nexus edge") mode: `{ enabled, assert_network_isolation, headers, capability_entitlements, quota }`. Derives tenant/user identity from edge-injected headers; refuses an exposed bind unless isolation is asserted. See [`docs/design/multitenant-trust.md`](docs/design/multitenant-trust.md).              |
 | `telemetry`                    | _(off)_       | Tracing/logging: `{ otlp_endpoint, sample_ratio, service_name }`. No `otlp_endpoint` (default) = structured JSON logs only, no OTLP export.                                                                                                                                                                                     |
 | `events`                       | _(off)_       | Per-tenant usage + audit event emission: `{ enabled, buffer }` (default `false` / `4096`). Non-blocking, drop-on-full.                                                                                                                                                                                                          |
@@ -947,8 +851,6 @@ HTTP request
         -> fresh Context per request
           -> inject json() bridge
           -> inject $std.http.* (if allowed_hosts)
-          -> inject $std.io.call (if config.io names any resource; gated by the allowlist,
-             resolved box-direct or via the broker Egress port)
           -> inject $std.s3.* (if config.s3)
           -> eval user script
           -> remove eval/Proxy

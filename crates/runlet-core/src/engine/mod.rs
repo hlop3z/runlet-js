@@ -242,8 +242,8 @@ mod template_tests;
 #[cfg(not(feature = "_io"))]
 mod std_namespace_tests;
 
-/// The capability mux (`io.call`) + registry: a wired egress/registry exposes `io.call`, success
-/// JSON flows back, a `EgressError` round-trips as a classified capability error, and the seam is
+/// The capability mux (`io.call`) + registry: an enabled registered def exposes `io.call`, success
+/// JSON flows back, an `EgressError` round-trips as a classified capability error, and the seam is
 /// withheld under `Profile::Deterministic`. Gated to the capability-free build so `ExecParams`
 /// has no in-engine (`http`/`s3`) fields to populate.
 #[cfg(test)]

@@ -22,8 +22,8 @@ use crate::quota::PlanLimit;
 mod guards;
 
 /// Default `Retry-After` delay (seconds) attached to a retryable `503`/`500` when no
-/// circuit-breaker cool-down applies (the box's breakers live in the broker, so this is the
-/// usual value). A short floor: the status already says "retry", the header only bounds the
+/// circuit-breaker cool-down applies (the box runs no breaker of its own, so this is the usual
+/// value). A short floor: the status already says "retry", the header only bounds the
 /// backoff — a generic worker adds its own jitter on top.
 const DEFAULT_RETRY_AFTER_SECONDS: u32 = 1;
 
@@ -82,32 +82,9 @@ pub(crate) struct Config {
     /// loopback bind never needs this.
     #[serde(default)]
     pub(crate) allow_unauthenticated: bool,
-    /// Path to the egress broker's Unix-domain socket. **Required** to use any
-    /// driver-backed capability (`db`/`mongo`/`mail`/`redis`/`amq`/`auth`): the box links no
-    /// driver and holds no credentials — it sends the request's `config.io` logical names to
-    /// the broker, which resolves them against its own operator config and performs the I/O. Omit
-    /// when the deployment serves only deterministic / `http` / `s3` capabilities; a request that
-    /// names a driver resource with no `broker_socket` set is rejected `503 EGRESS_UNAVAILABLE`.
-    /// See `docs/design/resource-egress.md` step 5.
-    #[serde(default)]
-    pub(crate) broker_socket: Option<String>,
-    /// Remote broker over QUIC — the alternative to `broker_socket` for a shared broker
-    /// cluster service on a different host. When set (and `broker_socket` is not), driver-backed
-    /// capabilities route over QUIC to one of the configured replicas. See
-    /// `docs/design/network-fabric.md` (QUIC remote transport).
-    #[serde(default)]
-    pub(crate) broker_quic: Option<BrokerQuic>,
-    /// Box-direct local egress bindings (byo-capabilities D8): logical resource name → a co-located
-    /// loopback endpoint the box POSTs the `{action, payload}` envelope to **directly**, without a
-    /// broker. Operator-only (global config; never per-request, never script-influenced). A name in
-    /// `config.io` that is bound here resolves box-direct; any other named name forwards to the
-    /// broker. Each target MUST be loopback/private — the boot guard ([`Self::check_local_resources`])
-    /// refuses a remote binding (a remote logical target must go through a broker). Empty by default.
-    #[serde(default)]
-    pub(crate) local_resources: HashMap<String, LocalResource>,
     /// Trusted-identity ("nexus edge") mode — off by default. When enabled the box consumes
     /// trusted identity headers the edge injects (tenant/user/roles/entitlements/suspended/
-    /// anonymous), keys fairness + cache + egress + quota off the trusted tenant id, and rejects
+    /// anonymous), keys fairness + cache + quota off the trusted tenant id, and rejects
     /// anonymous/suspended principals. Requires network isolation (see the boot guard) because the
     /// box then blindly trusts `x-*`. See `docs/design/multitenant-trust.md`.
     #[serde(default)]
@@ -167,9 +144,6 @@ impl Default for Config {
             modules_dir: None,
             access_token: None,
             allow_unauthenticated: false,
-            broker_socket: None,
-            broker_quic: None,
-            local_resources: HashMap::new(),
             trusted: TrustedConfig::default(),
             telemetry: TelemetryConfig::default(),
             events: EventsConfig::default(),
@@ -463,44 +437,6 @@ pub(crate) struct QuotaConfig {
     pub(crate) enabled: bool,
     /// Plan name → its limit. Empty while `enabled` denies every request (fail-closed).
     pub(crate) plans: HashMap<String, PlanLimit>,
-}
-
-/// One box-direct local-egress binding (byo-capabilities D8/D9): a co-located loopback endpoint a
-/// logical resource name resolves to. The box POSTs the identical `{action, payload}` envelope a
-/// broker would receive, so a name can be moved between box-direct and broker resolution with no
-/// script change.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LocalResource {
-    /// The co-located endpoint URL (e.g. `http://localhost:8080`). Loopback/private only — the boot
-    /// guard rejects a remote target.
-    pub(crate) url: String,
-}
-
-/// Remote-broker QUIC transport settings (the box client side).
-///
-/// The box pins the daemon's self-signed certificate by fingerprint (no CA / cert manager) and
-/// presents an auth token; the broker validates the token and resolves the logical names operator-
-/// side. Exactly one of `auth_token` / `auth_token_file` is the credential; omit both only when the
-/// daemon's auth provider is disabled.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct BrokerQuic {
-    /// Replica endpoints to dial (`host:port`); a headless-Service DNS name resolving to many pod
-    /// addresses is tried in turn (client-side failover). At least one is required.
-    pub(crate) replicas: Vec<String>,
-    /// TLS server name presented on the handshake — must match the daemon certificate's name.
-    pub(crate) server_name: String,
-    /// The daemon certificate's pinned SHA-256 fingerprint, hex-encoded (64 hex chars). The box
-    /// trusts exactly this certificate.
-    pub(crate) server_cert_pin: String,
-    /// A static opaque shared-secret token (mutually exclusive with `auth_token_file`).
-    #[serde(default)]
-    pub(crate) auth_token: Option<String>,
-    /// Path to a k8s projected `ServiceAccount` token file, re-read per session as it rotates
-    /// (mutually exclusive with `auth_token`).
-    #[serde(default)]
-    pub(crate) auth_token_file: Option<PathBuf>,
 }
 
 /// HTTP server settings.

@@ -10,7 +10,7 @@
 //!
 //!   2. I/O regime — for handlers that block on egress, does adding "workers" (concurrency) raise
 //!      throughput? A capability backend that `sleep`s models a network round-trip. Because an
-//!      `io.call` holds its runtime/thread for the whole wait (`broker.rs`/`local_io.rs` block_on),
+//!      `io.call` holds its runtime/thread for the whole wait (the backend blocks the caller),
 //!      a pool sized to cores leaves CPUs idle while slots are parked; more concurrency should lift
 //!      throughput until the residual per-request CPU saturates the cores. This is the real,
 //!      workload-gated payoff of raising `engine.pool_size` above core count.

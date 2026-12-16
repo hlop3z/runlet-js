@@ -6,9 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
@@ -448,9 +446,7 @@ def test_meta(t: Runner):
 def test_status_projection(t: Runner):
     """The HTTP status line is a truthful projection of the outcome (docs/99-errors.md): `2xx`
     **iff** `error` is null, `retryable => 5xx` (+ `Retry-After`), non-retryable `=> 4xx`, and
-    **never `429`**. Covers every path reachable without a broker; capability-error
-    projection (a driver throw ⇒ `503`/`4xx`) is asserted in the driver sections, which self-skip
-    when no broker is present."""
+    **never `429`**."""
     t.section("HTTP status projection")
 
     def rget(hdrs, name):
@@ -1002,11 +998,11 @@ def test_metrics(t: Runner):
     t.test("/metrics returns 200 Prometheus text",
            h("return json(1,null);"),
            lambda _r: body is not None and "runlet_executions_total" in body)
-    t.test("/metrics exposes bulkhead + breaker series",
+    t.test("/metrics exposes bulkhead series (no breaker series)",
            h("return json(1,null);"),
            lambda _r: body is not None
            and "runlet_bulkhead_permits_total" in body
-           and "runlet_db_breaker_trips_total" in body)
+           and "runlet_db_breaker_trips_total" not in body)
     t.test("/metrics exposes the execution latency histogram",
            h("return json(1,null);"),
            lambda _r: body is not None
@@ -1016,7 +1012,8 @@ def test_metrics(t: Runner):
            h("return json(1,null);"),
            lambda _r: body is not None
            and body.count("# TYPE runlet_capability_op_duration_seconds histogram") == 1
-           and "runlet_capability_op_duration_seconds_count{capability=\"db\"}" in body)
+           and "runlet_capability_op_duration_seconds_count{capability=\"http\"}" in body
+           and "runlet_capability_op_duration_seconds_count{capability=\"db\"}" not in body)
 
     success_label = 'runlet_executions_total{outcome="success"}'
     hist_label = "runlet_execution_duration_seconds_count"
@@ -1202,10 +1199,9 @@ def _wait_for_server() -> bool:
 
 
 def _start_servers() -> list:
-    """Start a single `runlet` box in `.test-run/` for the box-owned tests. Driver-backed egress is
-    gone from this suite (real-driver conformance lives in the `fabricd` repo, see
-    docs/design/tenant-egress and docs/design/resource-egress.md); the box links no driver and needs
-    no broker. Returns the started process (caller terminates it)."""
+    """Start a single `runlet` box in `.test-run/` for the box-owned tests. The box links no driver
+    and needs no external service beyond the local httpbin. Returns the started process (caller
+    terminates it)."""
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     run_dir = os.path.join(repo, ".test-run")
     os.makedirs(run_dir, exist_ok=True)
@@ -1220,7 +1216,7 @@ def _start_servers() -> list:
         if os.path.isdir(src):
             shutil.copytree(src, merged_modules, dirs_exist_ok=True)
 
-    # Box config: scripts/modules + low bounds. NO broker, NO `resources`, NO credentials.
+    # Box config: scripts/modules + low bounds. NO credentials.
     # debug=true relaxes the SSRF private-IP block so the `api` tests can reach the local httpbin.
     box_cfg = {
         "debug": True,
@@ -1244,7 +1240,7 @@ def _start_servers() -> list:
 
 def _start_trusted_box(port: int = 3010):
     """Start a dedicated `runlet` in trusted-header mode on a loopback port, for the N5 acting-org
-    gate. No broker is needed â€” the gate fires before any egress session, and the probe script is
+    gate. The gate fires before execution, and the probe script is
     deterministic. Loopback needs no `assert_network_isolation`. Returns `(proc, base_url)` or
     `(None, None)` if the box could not be built/started (the caller self-skips)."""
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1270,129 +1266,6 @@ def _start_trusted_box(port: int = 3010):
         time.sleep(0.5)
     proc.terminate()
     return None, None
-
-
-def _start_echo_server(port: int):
-    """A tiny loopback HTTP service that echoes the JSON body it receives. Stands in for a co-located
-    box-direct capability service (byo-capabilities D8/D9): the box POSTs `{action, payload}` and the
-    service reflects it back, so the calling script can assert the same-envelope round-trip."""
-
-    class _Echo(BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802 (http.server API)
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(body)  # reflect the exact {action, payload} envelope
-
-        def log_message(self, *args):  # silence stderr noise
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", port), _Echo)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server
-
-
-def _start_boxdirect_box(port: int, echo_port: int):
-    """Start a `runlet` bound loopback with a box-direct `local_resources` binding to the echo service.
-    Returns `(proc, base_url)` or `(None, None)` on build/start failure (caller self-skips)."""
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    run_dir = os.path.join(repo, ".test-run", "boxdirect")
-    os.makedirs(run_dir, exist_ok=True)
-    cfg = {
-        "server": {"host": "127.0.0.1", "port": port},
-        # A box-direct binding: the logical name `echo` resolves to the co-located loopback service,
-        # with no broker. `debug` stays OFF — the loopback target is reached because it is an
-        # operator-declared box-direct binding (loopback-only, boot-guard validated), not via the
-        # blanket SSRF relax.
-        "local_resources": {"echo": {"url": f"http://127.0.0.1:{echo_port}"}},
-    }
-    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh)
-    try:
-        subprocess.run(["cargo", "build", "-p", "runlet"], cwd=repo, check=True)
-    except Exception:
-        return None, None
-    binpath = os.path.join(repo, "target", "debug", "runlet")
-    proc = subprocess.Popen(
-        [binpath], cwd=run_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    url = f"http://127.0.0.1:{port}/execute"
-    for _ in range(40):
-        st, _r = _post_status(url, h("return json(1, null);"))
-        if st is not None:
-            return proc, url
-        time.sleep(0.5)
-    proc.terminate()
-    return None, None
-
-
-def _boxdirect_boot_rejects_remote(port: int) -> bool:
-    """Boot guard (D8): a box configured with a **remote** box-direct binding must refuse to start.
-    Returns True if the process exits (fails closed) rather than serving."""
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    run_dir = os.path.join(repo, ".test-run", "boxdirect-remote")
-    os.makedirs(run_dir, exist_ok=True)
-    cfg = {
-        "server": {"host": "127.0.0.1", "port": port},
-        "local_resources": {"remote": {"url": "http://93.184.216.34:8080"}},
-    }
-    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh)
-    binpath = os.path.join(repo, "target", "debug", "runlet")
-    if not os.path.exists(binpath):
-        return False
-    proc = subprocess.Popen(
-        [binpath], cwd=run_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        # A valid boot would keep running; the boot guard makes it exit non-zero promptly.
-        return proc.wait(timeout=10) != 0
-    except Exception:
-        proc.kill()
-        return False
-
-
-def test_box_direct_local(t: Runner):
-    """byo-capabilities D8/D9: `io.call(name, ...)` for an operator-declared box-direct binding POSTs
-    the identical `{action, payload}` envelope to a co-located loopback service (no broker), meters it
-    under `meta.io.<name>`, and the loopback-only boot guard refuses a remote binding."""
-    t.section("Box-direct local egress (byo-capabilities)")
-    echo_port = 8123
-    server = _start_echo_server(echo_port)
-    try:
-        proc, url = _start_boxdirect_box(3013, echo_port)
-        if proc is None:
-            print("  \033[33mSKIP\033[0m box-direct box failed to build/start â€” asserts skipped\n")
-            return
-        try:
-            # The script addresses the logical name only; it never sees the endpoint.
-            script = h("var r = $std.io.call('echo', 'ping', {x: 1}); "
-                       "return json({action: r.action, payload: r.payload}, null);",
-                       config={"io": ["echo"]})
-            st, r = _post_status(url, script)
-            t.check("box-direct round-trip returns the same {action, payload} envelope",
-                    st == 200 and r is not None and r.get("data", {}).get("action") == "ping"
-                    and '"x":1' in (r.get("data", {}).get("payload") or ""))
-            t.check("box-direct call is metered under meta.io.echo",
-                    r is not None and isinstance(r.get("meta", {}).get("io", {}).get("echo"), list))
-
-            # An unlisted name is rejected by the allowlist gate before any egress.
-            _st2, r2 = _post_status(url, h("$std.io.call('nope', 'ping', {}); return json('x', null);",
-                                           config={"io": ["echo"]}))
-            t.check("unlisted io name is rejected (RESOURCE_NOT_FOUND)",
-                    r2 is not None and r2.get("data") is None and r2.get("error") is not None)
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except Exception:
-                proc.kill()
-
-        t.check("boot guard refuses a remote box-direct binding (fail closed)",
-                _boxdirect_boot_rejects_remote(3014))
-    finally:
-        server.shutdown()
 
 
 def test_trusted_acting_scope(t: Runner):
@@ -1753,17 +1626,16 @@ def main():
     test_esm(t)
     test_hasura(t)
 
-    # Box-owned egress + trusted-mode + telemetry + events: each spins up its own dedicated box on a
+    # Trusted-mode + telemetry + events: each spins up its own dedicated box on a
     # loopback port, so they run only when this harness owns the local build/run (skipped when
     # pointed at an already-running / remote server via JSBOX_URL).
     if procs:
-        test_box_direct_local(t)
         test_trusted_acting_scope(t)
         test_contract_verification(t)
         test_telemetry_tracing(t)
         test_per_tenant_events(t)
     else:
-        print("\n  \033[33mSKIP\033[0m box-direct + trusted-mode + telemetry + events tests (external server; harness didn't start it)\n")
+        print("\n  \033[33mSKIP\033[0m trusted-mode + telemetry + events tests (external server; harness didn't start it)\n")
 
     t.summary()
 

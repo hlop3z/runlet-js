@@ -122,12 +122,14 @@ pub struct CapabilityDef {
     types: &'static str,
     /// Declared trust model (mandatory) — governs the SSRF guard.
     trust: Trust,
-    /// Optional locally-bound backend; `None` routes calls to the request/registry fallback.
+    /// The in-process backend serving this capability. Mandatory: a def without one is rejected
+    /// at host construction ([`RegistryError::MissingBackend`]).
     backend: Option<Arc<dyn Egress>>,
 }
 
 impl CapabilityDef {
-    /// Builds a def with no locally-bound backend (routes to the fallback egress).
+    /// Builds a def with no backend yet; bind one with [`with_backend`](Self::with_backend) before
+    /// registering it (a def without a backend fails host construction).
     #[must_use]
     pub fn new<N: Into<Arc<str>>>(
         name: N,
@@ -144,7 +146,7 @@ impl CapabilityDef {
         }
     }
 
-    /// Binds an in-process backend for this capability (e.g. a `fabric-backends` `*Backend`).
+    /// Binds the in-process backend serving this capability.
     #[must_use]
     pub fn with_backend(mut self, backend: Arc<dyn Egress>) -> Self {
         self.backend = Some(backend);
@@ -187,8 +189,8 @@ impl fmt::Debug for CapabilityDef {
 
 /// A per-name routing entry the mux consults at call time.
 struct Route {
-    /// Locally-bound backend for this name; `None` routes to a fallback egress.
-    backend: Option<Arc<dyn Egress>>,
+    /// The backend serving this name.
+    backend: Arc<dyn Egress>,
     /// Trust model governing the SSRF guard for this name.
     trust: Trust,
 }
@@ -202,6 +204,8 @@ struct Route {
 pub enum RegistryError {
     /// Two defs shared one capability name.
     DuplicateName(String),
+    /// A def was registered without a backend.
+    MissingBackend(String),
 }
 
 impl fmt::Display for RegistryError {
@@ -213,6 +217,9 @@ impl fmt::Display for RegistryError {
         match self {
             Self::DuplicateName(name) => {
                 write!(formatter, "duplicate capability name `{name}`")
+            }
+            Self::MissingBackend(name) => {
+                write!(formatter, "capability `{name}` has no backend bound")
             }
         }
     }
@@ -229,8 +236,6 @@ pub(crate) struct MuxCall<'a> {
     pub(crate) payload: &'a str,
     /// Debug SSRF relaxation (server `debug` mode).
     pub(crate) allow_private: bool,
-    /// Per-request fallback egress (the broker), consulted after a local backend.
-    pub(crate) fallback: Option<&'a Arc<dyn Egress>>,
 }
 
 /// The composed capability set for a host: the ordered defs (for wrapper injection + type
@@ -242,32 +247,30 @@ pub struct CapabilityRegistry {
     defs: Arc<[CapabilityDef]>,
     /// Per-name routing entries (backend + trust) consulted by the mux.
     routes: Arc<HashMap<Box<str>, Route>>,
-    /// Fallback egress for names without a local backend (a custom box wires it on the builder;
-    /// the stock server supplies a per-request fallback instead — see [`Self::dispatch`]).
-    fallback: Option<Arc<dyn Egress>>,
 }
 
 impl CapabilityRegistry {
-    /// Builds a registry from an ordered def list and an optional fallback egress.
+    /// Builds a registry from an ordered def list.
     ///
     /// # Errors
     ///
-    /// Returns [`RegistryError::DuplicateName`] if two defs share a name (D1: the capability set
-    /// is validated at host construction, before any request is served).
-    pub fn build(
-        defs: Vec<CapabilityDef>,
-        fallback: Option<Arc<dyn Egress>>,
-    ) -> Result<Self, RegistryError> {
+    /// Returns [`RegistryError::DuplicateName`] if two defs share a name, or
+    /// [`RegistryError::MissingBackend`] if a def has no backend bound (D1: the capability set is
+    /// validated at host construction, before any request is served).
+    pub fn build(defs: Vec<CapabilityDef>) -> Result<Self, RegistryError> {
         let mut routes: HashMap<Box<str>, Route> = HashMap::with_capacity(defs.len());
         for def in &defs {
             let key: Box<str> = Box::from(def.name());
             if routes.contains_key(&key) {
                 return Err(RegistryError::DuplicateName(def.name().to_owned()));
             }
+            let Some(backend) = def.backend.clone() else {
+                return Err(RegistryError::MissingBackend(def.name().to_owned()));
+            };
             let _prev = routes.insert(
                 key,
                 Route {
-                    backend: def.backend.clone(),
+                    backend,
                     trust: def.trust.clone(),
                 },
             );
@@ -275,7 +278,6 @@ impl CapabilityRegistry {
         Ok(Self {
             defs: Arc::from(defs),
             routes: Arc::new(routes),
-            fallback,
         })
     }
 
@@ -285,20 +287,19 @@ impl CapabilityRegistry {
         &self.defs
     }
 
-    /// Whether the mux has anything to route — any registered def or a wired fallback. When
-    /// `false` the `io` global (and every capability wrapper) is withheld: there is no I/O to do.
+    /// Whether any capability is registered. When `false` the `$std.io` channel (and every
+    /// capability wrapper) is withheld: there is no I/O to do.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        !self.defs.is_empty() || self.fallback.is_some()
+        !self.defs.is_empty()
     }
 
     /// Routes one capability call through the mux and returns the FFI JSON — the backend's
     /// success JSON verbatim, or a `__runlet` error tag.
     ///
-    /// The per-request fallback ([`MuxCall::fallback`], the stock server's broker) is consulted
-    /// after a local backend and before the builder-wired [`Self::fallback`]. **Fail-closed**
-    /// (D9): a panic in routing or SSRF-policy evaluation denies the call rather than falling
-    /// through to the I/O.
+    /// Each call reaches only the backend registered under its name; an unregistered name fails
+    /// `RESOURCE_NOT_FOUND`. **Fail-closed** (D9): a panic in routing or SSRF-policy evaluation
+    /// denies the call rather than falling through to the I/O.
     #[must_use]
     pub(crate) fn dispatch(&self, call: &MuxCall<'_>) -> String {
         let guarded = panic::catch_unwind(AssertUnwindSafe(|| self.dispatch_inner(call)));
@@ -320,18 +321,9 @@ impl CapabilityRegistry {
             {
                 return ssrf_block_json(call.name, &message);
             }
-            // Precedence: local backend, then the per-request fallback, then the builder fallback.
-            let backend = route
-                .backend
-                .as_ref()
-                .or(call.fallback)
-                .or(self.fallback.as_ref());
-            return call_backend(backend, call);
+            return call_backend(&route.backend, call);
         }
-        // An unregistered name has no wrapper/global; a raw `io.call(name, …)` still reaches the
-        // fallback (the broker resolves the logical name, or nothing does).
-        let backend = call.fallback.or(self.fallback.as_ref());
-        call_backend(backend, call)
+        resource_not_found_json(call.name)
     }
 }
 
@@ -345,24 +337,16 @@ impl fmt::Debug for CapabilityRegistry {
         formatter
             .debug_struct("CapabilityRegistry")
             .field("defs", &names)
-            .field(
-                "fallback",
-                &self.fallback.as_ref().map(|_egress| "<fallback>"),
-            )
             .finish_non_exhaustive()
     }
 }
 
-/// Calls the resolved backend, mapping success/failure to the FFI JSON, or reports
-/// `EGRESS_UNAVAILABLE` when no backend serves the name.
-fn call_backend(backend: Option<&Arc<dyn Egress>>, call: &MuxCall<'_>) -> String {
-    backend.map_or_else(
-        || egress_unavailable_json(call.name),
-        |egress| match egress.call(call.name, call.action, call.payload) {
-            Ok(json) => json,
-            Err(err) => err.to_tag_json(),
-        },
-    )
+/// Calls the resolved backend, mapping success/failure to the FFI JSON.
+fn call_backend(backend: &Arc<dyn Egress>, call: &MuxCall<'_>) -> String {
+    match backend.call(call.name, call.action, call.payload) {
+        Ok(json) => json,
+        Err(err) => err.to_tag_json(),
+    }
 }
 
 /// Builds a `__runlet` tag for an SSRF-blocked script-controlled call (the script chose the
@@ -378,13 +362,13 @@ fn ssrf_block_json(name: &str, message: &str) -> String {
     })
 }
 
-/// Builds a `__runlet` tag for a registered name that has no backend and no fallback.
-fn egress_unavailable_json(name: &str) -> String {
+/// Builds a `__runlet` tag for a call naming a capability that is not registered.
+pub(crate) fn resource_not_found_json(name: &str) -> String {
     errors::dynamic_fault_json(&DynamicFault {
-        error: "no egress backend is available for this capability",
-        code: "EGRESS_UNAVAILABLE",
-        retryable: true,
-        owner: ErrorOwner::Operator,
+        error: "no capability is registered or enabled under this name",
+        code: "RESOURCE_NOT_FOUND",
+        retryable: false,
+        owner: ErrorOwner::Developer,
         source: name,
         details: None,
     })

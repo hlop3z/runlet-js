@@ -1,6 +1,6 @@
 use super::{EngineError, ExecOutcome, ExecParams, Profile, run};
 use crate::capability::{
-    CapabilityDef, CapabilityRegistry, SsrfPolicy, Target, TargetExtractor, Trust,
+    CapabilityDef, CapabilityRegistry, RegistryError, SsrfPolicy, Target, TargetExtractor, Trust,
 };
 use crate::egress::{Egress, EgressError};
 use rquickjs::Runtime;
@@ -59,14 +59,14 @@ fn host_policy() -> SsrfPolicy {
 /// (bundled to keep [`params`] within the argument-count lint).
 #[derive(Clone, Copy)]
 struct Reg<'a> {
-    /// The host's composed registry, or `None` for a fallback-only run.
+    /// The host's composed registry, or `None` for a capability-free run.
     registry: Option<&'a CapabilityRegistry>,
     /// Registered names whose wrappers to inject for this request.
     enabled: &'a [&'a str],
 }
 
 impl<'a> Reg<'a> {
-    /// No registry and no enabled names (a raw `io.call` / fallback-only run).
+    /// No registry and no enabled names (a capability-free run).
     const NONE: Reg<'static> = Reg {
         registry: None,
         enabled: &[],
@@ -79,25 +79,14 @@ impl<'a> Reg<'a> {
             enabled,
         }
     }
-
-    /// No registry, but the given names allowlisted (a fallback-only run whose `io.call` names
-    /// must still pass the D3 allowlist gate).
-    const fn names(enabled: &'a [&'a str]) -> Self {
-        Self {
-            registry: None,
-            enabled,
-        }
-    }
 }
 
-/// Builds `ExecParams` for the no-capability build with a registry wiring and an optional
-/// per-request fallback egress.
+/// Builds `ExecParams` for the no-capability build with a registry wiring.
 fn params<'a>(
     runtime: &'a Runtime,
     script: &'a str,
     profile: Profile,
     reg: Reg<'a>,
-    egress: Option<Arc<dyn Egress>>,
 ) -> ExecParams<'a> {
     ExecParams {
         runtime,
@@ -111,7 +100,6 @@ fn params<'a>(
         sys_config: None,
         registry: reg.registry,
         enabled_io: reg.enabled,
-        egress,
         default_currency: None,
         max_ops: 8,
         max_emit_kind_len: 64,
@@ -124,6 +112,13 @@ fn params<'a>(
     }
 }
 
+/// A registry with one `OperatorSupplied` def named `name` bound to `backend` (no JS wrapper —
+/// tests drive it through `$std.io.call` directly).
+fn one(name: &str, backend: Arc<dyn Egress>) -> CapabilityRegistry {
+    let def = CapabilityDef::new(name, "", "", Trust::OperatorSupplied).with_backend(backend);
+    CapabilityRegistry::build(vec![def]).unwrap_or_else(|_err| unreachable!())
+}
+
 /// Runs `script` and returns the success JSON, failing the test on a non-success outcome.
 fn run_ok(params: &ExecParams<'_>) -> String {
     let exec = run(params).unwrap_or_else(|_err| unreachable!());
@@ -133,20 +128,18 @@ fn run_ok(params: &ExecParams<'_>) -> String {
     json
 }
 
-/// A successful `io.call` (served by the per-request fallback egress) returns the backend
-/// JSON to the script — an unregistered name routes to the fallback.
+/// A successful `io.call` to a registered, enabled capability returns its backend's JSON.
 #[test]
 fn resource_call_returns_backend_json() {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
     let script =
         "function handler(ctx) { return json($std.io.call('orders', 'ping', { x: ctx.n })); }";
-    let egress: Arc<dyn Egress> = Arc::new(EchoEgress);
+    let reg = one("orders", Arc::new(EchoEgress));
     let json = run_ok(&params(
         &runtime,
         script,
         Profile::Full,
-        Reg::names(&["orders"]),
-        Some(egress),
+        Reg::new(&reg, &["orders"]),
     ));
     assert!(
         json.contains("echoed"),
@@ -164,13 +157,12 @@ fn resource_call_returns_backend_json() {
 fn resource_error_classifies_as_capability() {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
     let script = "function handler(ctx) { return json($std.io.call('orders', 'fail', {})); }";
-    let egress: Arc<dyn Egress> = Arc::new(EchoEgress);
+    let reg = one("orders", Arc::new(EchoEgress));
     let exec = run(&params(
         &runtime,
         script,
         Profile::Full,
-        Reg::names(&["orders"]),
-        Some(egress),
+        Reg::new(&reg, &["orders"]),
     ))
     .unwrap_or_else(|_err| unreachable!());
     assert!(
@@ -179,19 +171,18 @@ fn resource_error_classifies_as_capability() {
     );
 }
 
-/// Under `Profile::Deterministic` the mux is withheld: the `io` global is undefined even
-/// when an egress is wired (the boundary is enforced by the engine, not the caller).
+/// Under `Profile::Deterministic` the mux is withheld: `$std.io` is undefined even when a
+/// capability is registered and enabled (the boundary is enforced by the engine, not the caller).
 #[test]
 fn resource_withheld_under_deterministic_profile() {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
     let script = "function handler() { return json(typeof $std.io); }";
-    let egress: Arc<dyn Egress> = Arc::new(EchoEgress);
+    let reg = one("orders", Arc::new(EchoEgress));
     let json = run_ok(&params(
         &runtime,
         script,
         Profile::Deterministic,
-        Reg::NONE,
-        Some(egress),
+        Reg::new(&reg, &["orders"]),
     ));
     assert!(
         json.contains("undefined"),
@@ -208,13 +199,7 @@ fn deterministic_profile_removes_ambient_authority() {
     let script = "function handler() { return json({ \
             random: typeof Math.random, \
             dateNow: typeof Date.now }); }";
-    let json = run_ok(&params(
-        &runtime,
-        script,
-        Profile::Deterministic,
-        Reg::NONE,
-        None,
-    ));
+    let json = run_ok(&params(&runtime, script, Profile::Deterministic, Reg::NONE));
     assert!(
         json.contains("\"random\":\"undefined\""),
         "Math.random removed: {json}"
@@ -232,9 +217,10 @@ fn registered_wrapper_injected_only_when_enabled() {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
     let wrapper =
         "globalThis.widget = { ping: function () { return $std.io.call('widget', 'ping', {}); } };";
-    let def = CapabilityDef::new("widget", wrapper, "", Trust::OperatorSupplied);
     let egress: Arc<dyn Egress> = Arc::new(EchoEgress);
-    let reg = CapabilityRegistry::build(vec![def], None).unwrap_or_else(|_err| unreachable!());
+    let def =
+        CapabilityDef::new("widget", wrapper, "", Trust::OperatorSupplied).with_backend(egress);
+    let reg = CapabilityRegistry::build(vec![def]).unwrap_or_else(|_err| unreachable!());
     let script =
         "function handler() { return json({ widget: typeof widget, missing: typeof gadget }); }";
     let json = run_ok(&params(
@@ -242,7 +228,6 @@ fn registered_wrapper_injected_only_when_enabled() {
         script,
         Profile::Full,
         Reg::new(&reg, &["widget"]),
-        Some(egress),
     ));
     assert!(
         json.contains("\"widget\":\"object\""),
@@ -254,8 +239,8 @@ fn registered_wrapper_injected_only_when_enabled() {
     );
 }
 
-/// D3 allowlist gate: an `io.call` to a name absent from the request allowlist is rejected
-/// with `RESOURCE_NOT_FOUND` before the fallback backend is ever reached.
+/// D3 enable gate: an `io.call` to a registered name that is not enabled for this invocation is
+/// rejected with `RESOURCE_NOT_FOUND` before its backend is ever reached.
 #[test]
 fn unlisted_name_is_rejected_before_egress() {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
@@ -267,13 +252,17 @@ fn unlisted_name_is_rejected_before_egress() {
     let script = "function handler() { \
             try { $std.io.call('secret', 'query', {}); return json('no throw'); } \
             catch (e) { return json(e.__runlet ? e.__runlet.code : 'untagged'); } }";
-    // Allowlist enables only `orders`; the script asks for `secret`.
+    // `secret` is registered but only `orders` is enabled; the script asks for `secret`.
+    let orders = CapabilityDef::new("orders", "", "", Trust::OperatorSupplied)
+        .with_backend(Arc::new(EchoEgress));
+    let secret =
+        CapabilityDef::new("secret", "", "", Trust::OperatorSupplied).with_backend(backend);
+    let reg = CapabilityRegistry::build(vec![orders, secret]).unwrap_or_else(|_err| unreachable!());
     let json = run_ok(&params(
         &runtime,
         script,
         Profile::Full,
-        Reg::names(&["orders"]),
-        Some(backend),
+        Reg::new(&reg, &["orders"]),
     ));
     assert!(
         json.contains("RESOURCE_NOT_FOUND"),
@@ -281,19 +270,54 @@ fn unlisted_name_is_rejected_before_egress() {
     );
     assert!(
         !called.load(Ordering::Relaxed),
-        "the fallback backend must never be reached for an unlisted name"
+        "the backend must never be reached for a name not enabled"
     );
 }
 
 /// D1: two defs sharing a name are rejected at build time, before any request.
 #[test]
 fn duplicate_registration_is_rejected() {
-    let one = CapabilityDef::new("db", "", "", Trust::OperatorSupplied);
-    let two = CapabilityDef::new("db", "", "", Trust::OperatorSupplied);
+    let first = CapabilityDef::new("db", "", "", Trust::OperatorSupplied)
+        .with_backend(Arc::new(EchoEgress));
+    let second = CapabilityDef::new("db", "", "", Trust::OperatorSupplied)
+        .with_backend(Arc::new(EchoEgress));
     assert!(
-        CapabilityRegistry::build(vec![one, two], None).is_err(),
+        matches!(
+            CapabilityRegistry::build(vec![first, second]),
+            Err(RegistryError::DuplicateName(_))
+        ),
         "duplicate capability names must fail host construction"
     );
+}
+
+/// D2: a def registered without a backend is rejected at build time — there is no fallback
+/// egress to serve it, so the failure surfaces at construction, never at request time.
+#[test]
+fn missing_backend_is_rejected() {
+    let def = CapabilityDef::new("db", "", "", Trust::OperatorSupplied);
+    assert!(
+        matches!(
+            CapabilityRegistry::build(vec![def]),
+            Err(RegistryError::MissingBackend(_))
+        ),
+        "a backend-less capability must fail host construction"
+    );
+}
+
+/// A host with registered capabilities but none enabled for the invocation exposes no
+/// `$std.io` at all (the stock server's shape: it enables nothing).
+#[test]
+fn no_enabled_capability_means_no_io() {
+    let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
+    let reg = one("orders", Arc::new(EchoEgress));
+    let script = "function handler() { return json(typeof $std.io); }";
+    let json = run_ok(&params(
+        &runtime,
+        script,
+        Profile::Full,
+        Reg::new(&reg, &[]),
+    ));
+    assert!(json.contains("undefined"), "no enabled def ⇒ no io: {json}");
 }
 
 /// D4/1.5: a `ScriptControlled` def targeting a private IP is rejected *before* the backend
@@ -308,7 +332,7 @@ fn script_controlled_private_ip_rejected_pre_connect() {
     });
     let def = CapabilityDef::new("db", "", "", Trust::ScriptControlled(host_policy()))
         .with_backend(backend);
-    let reg = CapabilityRegistry::build(vec![def], None).unwrap_or_else(|_err| unreachable!());
+    let reg = CapabilityRegistry::build(vec![def]).unwrap_or_else(|_err| unreachable!());
     let script =
         "function handler() { return json($std.io.call('db', 'get', { host: '10.0.0.1' })); }";
     let exec = run(&params(
@@ -316,7 +340,6 @@ fn script_controlled_private_ip_rejected_pre_connect() {
         script,
         Profile::Full,
         Reg::new(&reg, &["db"]),
-        None,
     ))
     .unwrap_or_else(|_err| unreachable!());
     assert!(
@@ -340,7 +363,7 @@ fn script_controlled_public_host_reaches_backend() {
     });
     let def = CapabilityDef::new("db", "", "", Trust::ScriptControlled(host_policy()))
         .with_backend(backend);
-    let reg = CapabilityRegistry::build(vec![def], None).unwrap_or_else(|_err| unreachable!());
+    let reg = CapabilityRegistry::build(vec![def]).unwrap_or_else(|_err| unreachable!());
     let script =
         "function handler() { return json($std.io.call('db', 'get', { host: '93.184.216.34' })); }";
     let json = run_ok(&params(
@@ -348,7 +371,6 @@ fn script_controlled_public_host_reaches_backend() {
         script,
         Profile::Full,
         Reg::new(&reg, &["db"]),
-        None,
     ));
     assert!(
         json.contains("\"ok\":true"),
@@ -373,14 +395,13 @@ fn mux_fails_closed_on_policy_error() {
     let policy = SsrfPolicy::new(Arc::from(Vec::<String>::new()), extractor);
     let def =
         CapabilityDef::new("db", "", "", Trust::ScriptControlled(policy)).with_backend(backend);
-    let reg = CapabilityRegistry::build(vec![def], None).unwrap_or_else(|_err| unreachable!());
+    let reg = CapabilityRegistry::build(vec![def]).unwrap_or_else(|_err| unreachable!());
     let script = "function handler() { return json($std.io.call('db', 'get', {})); }";
     let exec = run(&params(
         &runtime,
         script,
         Profile::Full,
         Reg::new(&reg, &["db"]),
-        None,
     ))
     .unwrap_or_else(|_err| unreachable!());
     assert!(
@@ -407,14 +428,13 @@ fn mux_fails_closed_on_policy_panic() {
     let policy = SsrfPolicy::new(Arc::from(Vec::<String>::new()), extractor);
     let def =
         CapabilityDef::new("db", "", "", Trust::ScriptControlled(policy)).with_backend(backend);
-    let reg = CapabilityRegistry::build(vec![def], None).unwrap_or_else(|_err| unreachable!());
+    let reg = CapabilityRegistry::build(vec![def]).unwrap_or_else(|_err| unreachable!());
     let script = "function handler() { return json($std.io.call('db', 'get', {})); }";
     let exec = run(&params(
         &runtime,
         script,
         Profile::Full,
         Reg::new(&reg, &["db"]),
-        None,
     ))
     .unwrap_or_else(|_err| unreachable!());
     assert!(
@@ -427,65 +447,39 @@ fn mux_fails_closed_on_policy_panic() {
     );
 }
 
-/// D5/1.8: mixed topology — one name served by a local backend, another falling through to
-/// the per-request fallback egress, in the same execution.
+/// D2: each name reaches only the backend registered under it — two capabilities, two
+/// backends, one execution.
 #[test]
-fn mixed_topology_local_and_fallback() {
+fn each_name_reaches_its_own_backend() {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
     let local_called = Arc::new(AtomicBool::new(false));
     let local: Arc<dyn Egress> = Arc::new(RecordingEgress {
         called: Arc::clone(&local_called),
-        reply: "{\"served\":\"local\"}".to_owned(),
+        reply: "{\"served\":\"orders\"}".to_owned(),
     });
-    // `orders` is bound locally; `amq` is registered without a backend → the fallback serves it.
     let orders = CapabilityDef::new("orders", "", "", Trust::OperatorSupplied).with_backend(local);
-    let amq = CapabilityDef::new("amq", "", "", Trust::OperatorSupplied);
-    let reg =
-        CapabilityRegistry::build(vec![orders, amq], None).unwrap_or_else(|_err| unreachable!());
-    let fallback: Arc<dyn Egress> = Arc::new(EchoEgress);
+    let queue = CapabilityDef::new("queue", "", "", Trust::OperatorSupplied)
+        .with_backend(Arc::new(EchoEgress));
+    let reg = CapabilityRegistry::build(vec![orders, queue]).unwrap_or_else(|_err| unreachable!());
     let script = "function handler() { return json({ \
             a: $std.io.call('orders', 'ping', {}), \
-            b: $std.io.call('amq', 'publish', { m: 1 }) }); }";
+            b: $std.io.call('queue', 'publish', { m: 1 }) }); }";
     let json = run_ok(&params(
         &runtime,
         script,
         Profile::Full,
-        Reg::new(&reg, &["orders", "amq"]),
-        Some(fallback),
+        Reg::new(&reg, &["orders", "queue"]),
     ));
     assert!(
-        json.contains("\"served\":\"local\""),
-        "orders served in-process: {json}"
+        json.contains("\"served\":\"orders\""),
+        "orders served by its backend: {json}"
     );
     assert!(
         json.contains("echoed"),
-        "amq served by the fallback: {json}"
+        "queue served by its backend: {json}"
     );
     assert!(
         local_called.load(Ordering::Relaxed),
-        "the local backend was used"
-    );
-}
-
-/// A registered name with neither a local backend nor a fallback fails with
-/// `EGRESS_UNAVAILABLE`.
-#[test]
-fn no_backend_no_fallback_is_egress_unavailable() {
-    let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
-    let def = CapabilityDef::new("db", "", "", Trust::OperatorSupplied);
-    let reg = CapabilityRegistry::build(vec![def], None).unwrap_or_else(|_err| unreachable!());
-    let script = "function handler() { \
-            try { $std.io.call('db', 'query', {}); return json('no throw'); } \
-            catch (e) { return json(e.__runlet ? e.__runlet.code : 'untagged'); } }";
-    let json = run_ok(&params(
-        &runtime,
-        script,
-        Profile::Full,
-        Reg::new(&reg, &["db"]),
-        None,
-    ));
-    assert!(
-        json.contains("EGRESS_UNAVAILABLE"),
-        "no backend + no fallback: {json}"
+        "the orders backend was used"
     );
 }
