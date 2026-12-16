@@ -49,4 +49,4 @@
 - [x] 6.1 Run the full gate in the Docker build env: `cargo clippy` (re-run until clean), `cargo test`, then `cargo fmt --all --check`
 - [x] 6.2 Supply chain: `cargo vet prune`, `cargo deny check`, `cargo audit`
 - [x] 6.3 Integration: `task test-backends-up` + `python tests/test_simple.py` all green
-- [ ] 6.4 `openspec validate slim-surface --strict`, then `/opsx:sync` and `/opsx:archive`
+- [x] 6.4 `openspec validate slim-surface --strict`, then `/opsx:sync` and `/opsx:archive`

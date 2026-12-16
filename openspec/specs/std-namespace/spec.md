@@ -3,22 +3,19 @@
 ## Purpose
 
 The `$std` namespace is the single canonical container for every built-in the sandbox provides —
-value-utils (`money`, `decimal`, `text`, `datetime`, `list`, `dict`), capabilities (`io`, `http`,
-`s3`), the runtime stdlib (`crypto`, `env`, `secrets`), and the channels (`json`, `log`, `emit`).
+value-utils (`money`, `decimal`, `text`, `datetime`, `list`, `dict`), capabilities (`io`, `http`), the runtime stdlib (`crypto`, `env`, `secrets`), and the channels (`json`, `log`, `emit`).
 Each built-in is defined exactly once on `$std`; a curated few (`$`, `json`, `log`, `emit`) are
 mirrored to bare globals as identity-equal references driven by one declarative `EXPOSE` list.
 Only pure, both-profile members may be mirrored, so the determinism prune cannot be defeated by a
 surviving alias; `$std` is deep-frozen and its globals locked after the prune, before `handler`
 runs. Typing is single-source (`interface Std` + derived global declares), golden-tested. Rationale:
 `src/js/std.js`, `src/js/std_project.js`, `src/js/std_freeze.js`, `src/engine.rs`, `src/js/base.d.ts`.
-
 ## Requirements
-
 ### Requirement: `$std` is the canonical namespace of built-ins
 
 The system SHALL expose a single namespace object `$std` that contains every built-in the
 sandbox provides — value-utils (`money`, `decimal`, `text`, `datetime`, `list`, `dict`,
-`template`), capabilities (`io`, `http`, `s3` — subject to their existing profile/config
+`template`), capabilities (`io`, `http` — subject to their existing profile/config
 gating), the runtime helpers formerly under `$sys` (`crypto`, `env`, `secrets`), and the
 channels (`json`, `log`, `emit`). Each built-in SHALL be defined exactly once, as a member of
 `$std`; there SHALL be no independently-defined bare-global copy.
@@ -27,7 +24,7 @@ channels (`json`, `log`, `emit`). Each built-in SHALL be defined exactly once, a
 
 - **WHEN** a handler runs under `Profile::Full` with capabilities configured
 - **THEN** `$std.money`, `$std.decimal`, `$std.text`, `$std.datetime`, `$std.list`,
-  `$std.dict`, `$std.template`, `$std.io`, `$std.http`, `$std.s3`, `$std.crypto`, `$std.env`,
+  `$std.dict`, `$std.template`, `$std.io`, `$std.http`, `$std.crypto`, `$std.env`,
   `$std.secrets`, `$std.json`, `$std.log`, and `$std.emit` are all defined
 
 #### Scenario: Crypto stays grouped, env/secrets hoisted
@@ -57,7 +54,7 @@ selected `$std` members onto `globalThis`. Each exposed global SHALL be the *sam
 reference* as its `$std` member. After this change the only globals the sandbox injects
 SHALL be `$std`, `$` (mapped to `$std.money`), `json` (`$std.json`), `log` (`$std.log`),
 and `emit` (`$std.emit`). The former bare globals `money`, `Decimal`, `datetime`, `text`,
-`list`, `dict`, `io`, `http`, and `s3` SHALL NOT be injected.
+`list`, `dict`, `io`, and `http` SHALL NOT be injected. `s3` is no longer a built-in at all.
 
 #### Scenario: Exposed globals are identity-equal to their `$std` members
 
@@ -68,7 +65,7 @@ and `emit` (`$std.emit`). The former bare globals `money`, `Decimal`, `datetime`
 #### Scenario: Former bare util globals are removed
 
 - **WHEN** the handler references `money`, `Decimal`, `datetime`, `text`, `list`, `dict`,
-  `io`, `http`, or `s3` as a bare identifier
+  `io`, or `http` as a bare identifier
 - **THEN** each is undefined (a reference error / `typeof === "undefined"`), and the value
   is reachable only via `$std.<name>` (or `$` for money)
 
@@ -212,3 +209,4 @@ request, exactly as today, with no un-pruned alias ever materialized.
 - **WHEN** the same handler runs under `Profile::Full`
 - **THEN** `$std.datetime.now` and `$std.crypto.uuid` are present, confirming the builder's pruning
   is gated on the profile, not unconditional
+
