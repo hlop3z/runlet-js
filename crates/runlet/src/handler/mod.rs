@@ -32,26 +32,23 @@ pub(crate) use batch::{
 };
 pub(crate) use batch_items::BatchItemCtx;
 pub(crate) use batch_items::{
-    batch_item_authz, batch_item_quota, build_shared_context, context_with_reserved,
-    render_error_item, run_batch_item,
+    build_shared_context, context_with_reserved, render_error_item, run_batch_item,
 };
 pub(crate) use gates::{
-    admit, base_error_meta, enforce_auth, enforce_member_authz, enforce_quota, header_partition,
-    malformed_request_response, quota_exceeded_envelope, request_error, requested_capabilities,
-    resolve_identity, resolve_partition, resolve_script,
+    admit, base_error_meta, enforce_auth, header_partition, malformed_request_response,
+    request_error, resolve_partition, resolve_script,
 };
 pub(crate) use lifecycle::{render_slots, run_after_phase, run_before_phase};
 pub(crate) use response::{
-    Envelope, Meta, engine_error_response, io_count, projected_error_response, success_response,
+    Envelope, Meta, engine_error_response, projected_error_response, success_response,
     system_error_response,
 };
 pub(crate) use telemetry::{
-    build_request_span, build_response, current_trace_id, emit_denied, emit_executed,
-    engine_error_outcome, metrics, record_capability_latencies, record_identity_attrs,
+    build_request_span, build_response, current_trace_id, metrics, record_capability_latencies,
+    record_partition_attr,
 };
 pub(crate) use types::{
-    AppState, ExecRequest, RAW_NULL, RequestConfig, RespCfg, ScriptSource, TrustedRuntime,
-    default_context,
+    AppState, ExecRequest, RAW_NULL, RequestConfig, RespCfg, ScriptSource, default_context,
 };
 
 // Names referenced only from this module's #[cfg(test)] submodules (via `super::`). Gated so the
@@ -68,8 +65,6 @@ pub(crate) use runlet_core::engine::{Effect, LogEntry};
 pub(crate) use runlet_core::errors::ErrorEnvelope;
 #[cfg(test)]
 pub(crate) use serde_json::value::RawValue;
-#[cfg(test)]
-pub(crate) use telemetry::LogPolicy;
 
 /// Executes a JS `handler(context)` and returns `{data, error, meta}` JSON.
 ///
@@ -82,7 +77,7 @@ pub(crate) async fn execute(
     payload: Result<Json<ExecRequest>, JsonRejection>,
 ) -> AxumResponse {
     // Wrap the whole request in a span that continues the edge trace (or starts a fresh root);
-    // identity attributes and the terminal outcome are recorded on it from within via
+    // the partition attribute and the terminal outcome are recorded on it from within via
     // `Span::current()`, so no threading is needed through the pipeline.
     let span = build_request_span(&headers);
     run_execute(state, headers, payload).instrument(span).await
@@ -90,10 +85,6 @@ pub(crate) async fn execute(
 
 /// The `/execute` request pipeline. Runs inside the request span built by [`execute`], so
 /// `tracing::Span::current()` here (and in [`build_response`]) is that span.
-#[expect(
-    clippy::too_many_lines,
-    reason = "linear request pipeline: auth → open egress session → admit → execute → respond"
-)]
 pub(crate) async fn run_execute(
     state: AppState,
     headers: HeaderMap,
@@ -108,32 +99,10 @@ pub(crate) async fn run_execute(
     // box-started root id when tracing is enabled, or a fresh UUID when tracing is off.
     let trace_id = current_trace_id();
 
-    // Trusted-identity ingress (trusted-header mode only): derive identity solely from the
-    // configured trusted headers and reject anonymous / suspended / tenant-less callers *before*
-    // any body work — no execution or egress session begins for them.
-    let identity = match resolve_identity(&state, &headers, &trace_id).await {
-        Ok(identity) => identity,
-        Err(rejected) => {
-            state.metrics.record_rejection();
-            return *rejected;
-        }
-    };
-    // Attribute this request to the trusted principal on the span (trusted mode only) — as span
-    // attributes, never metric labels (the cardinality invariant, design D4).
-    record_identity_attrs(identity.as_ref());
-
     let req = match payload {
         Ok(Json(req)) => req,
         Err(rejection) => {
             state.metrics.record_rejection();
-            emit_denied(
-                &state,
-                identity.as_ref(),
-                &trace_id,
-                "MALFORMED_REQUEST",
-                None,
-            )
-            .await;
             return malformed_request_response(&state, &rejection);
         }
     };
@@ -141,24 +110,15 @@ pub(crate) async fn run_execute(
         script,
         key,
         partition: body_partition,
+        log_level,
         context,
         config,
     } = req;
-    // Fairness + cache key (Tier 5). In trusted mode this is the trusted tenant id and any
-    // caller-asserted `X-Partition-Key` / `partition` body field is ignored; otherwise the
-    // caller-asserted source (single-tenant behavior).
-    let caller_asserted = header_partition(&headers).or(body_partition);
-    let partition = resolve_partition(identity.as_ref(), caller_asserted);
+    // Fairness + cache key (Tier 5): the `X-Partition-Key` header, else the `partition` body field,
+    // else the shared default (`None`). The box derives no identity; the gateway sets the key.
+    let partition = resolve_partition(header_partition(&headers), body_partition);
+    record_partition_attr(partition.as_deref());
     let context_bytes = context.get().len();
-
-    // Coarse member-capability authz (trusted mode): reject a member lacking the entitlement a
-    // requested capability requires, before any session or execution.
-    if let Some(rejected) =
-        enforce_member_authz(&state, identity.as_ref(), &config, &trace_id).await
-    {
-        state.metrics.record_rejection();
-        return *rejected;
-    }
 
     let engine_cfg = state.engine_cfg;
     let cfg = state.resp_cfg();
@@ -168,14 +128,6 @@ pub(crate) async fn run_execute(
         Ok(source) => source,
         Err(rejection) => {
             state.metrics.record_rejection();
-            emit_denied(
-                &state,
-                identity.as_ref(),
-                &trace_id,
-                "SCRIPT_NOT_FOUND",
-                None,
-            )
-            .await;
             let (_status, envelope) = *rejection;
             let meta = Meta::new(trace_id, 0, context_bytes, 0)
                 .with_key(key)
@@ -195,14 +147,6 @@ pub(crate) async fn run_execute(
         engine_cfg.max_context_size,
     ) {
         state.metrics.record_rejection();
-        emit_denied(
-            &state,
-            identity.as_ref(),
-            &trace_id,
-            "INPUT_TOO_LARGE",
-            None,
-        )
-        .await;
         let meta = Meta::new(trace_id, script_bytes, context_bytes, 0)
             .with_key(key)
             .with_partition(partition);
@@ -212,28 +156,6 @@ pub(crate) async fn run_execute(
     }
 
     let context_json: String = context.get().into();
-
-    // Per-tenant quota (trusted mode): attribute this execution to the trusted tenant and enforce
-    // the plan's hard cap. The guard is held across the execution span (released on drop) and
-    // returns the structured over-limit result when at/above the limit.
-    let _quota_guard = match enforce_quota(&state, identity.as_ref(), &trace_id, || {
-        base_error_meta(
-            &trace_id,
-            script_bytes,
-            context_bytes,
-            key.as_deref(),
-            partition.as_deref(),
-        )
-    })
-    .await
-    {
-        Ok(guard) => guard,
-        Err(rejected) => {
-            state.metrics.record_rejection();
-            return *rejected;
-        }
-    };
-
     let start = Instant::now();
 
     // Acquire the per-partition (Tier 5) then global bulkhead (Tier 1) permits.
@@ -246,26 +168,20 @@ pub(crate) async fn run_execute(
     );
     let (partition_permit, permit) = match admit(&state, partition.as_deref(), busy_meta) {
         Ok(permits) => permits,
-        Err(shed) => {
-            emit_denied(&state, identity.as_ref(), &trace_id, "OVERLOADED", None).await;
-            return *shed;
-        }
+        Err(shed) => return *shed,
     };
 
-    // Namespace the bytecode cache by the fairness key — in trusted mode the trusted tenant id —
-    // so byte-identical source from different tenants never shares an entry (no cross-tenant dedup
-    // / compile-timing leak). Cloned because the shared core takes it by value and `partition` is
-    // still needed for `meta` after the await.
+    // Namespace the handler bytecode cache by the partition key so byte-identical source under
+    // different partitions never shares an entry (no cross-partition dedup / compile-timing leak).
+    // Cloned because the shared core takes it by value and `partition` is still needed for `meta`.
     let cache_ns = partition.clone();
-    // The trusted per-request log-floor override (D6/OQ2), only meaningful in trusted mode.
-    let log_floor = identity.as_ref().and_then(|id| id.log_level);
     let result = execute_blocking(ExecuteBlocking {
         host: state.host.clone(),
         source,
         context_json,
         config,
         cache_ns,
-        log_floor,
+        log_floor: log_level,
         default_currency: state.default_currency.clone(),
     })
     .await;
@@ -278,7 +194,7 @@ pub(crate) async fn run_execute(
     let base_meta = Meta::new(trace_id, script_bytes, context_bytes, exec_time_us)
         .with_key(key)
         .with_partition(partition);
-    build_response(result, base_meta, cfg, &state, identity.as_ref()).await
+    build_response(result, base_meta, cfg, &state)
 }
 
 /// Inputs for the shared blocking-execution core (grouped so the call sites and the
@@ -292,11 +208,11 @@ pub(crate) struct ExecuteBlocking {
     context_json: String,
     /// Per-request capability configuration.
     config: RequestConfig,
-    /// Bytecode-cache namespace (the fairness key) — keeps byte-identical source from different
-    /// tenants from sharing a cache entry.
+    /// Bytecode-cache namespace (the partition key) — keeps byte-identical source under different
+    /// partitions from sharing a cache entry.
     cache_ns: Option<String>,
-    /// Trusted per-request diagnostic-log floor override (D6/OQ2). `None` uses the host's configured
-    /// floor; the gateway lowers it for a capture run.
+    /// Per-request diagnostic-log floor override (the request's `log_level`). `None` uses the host's
+    /// configured floor.
     log_floor: Option<LogLevel>,
     /// Operator-global default currency (the last cascade level). The per-request `config.currency`
     /// takes precedence; this is the fallback resolved inside the blocking closure.
@@ -353,9 +269,6 @@ mod log_mirror_tests;
 
 #[cfg(test)]
 mod partition_tests;
-
-#[cfg(test)]
-mod trusted_pipeline_tests;
 
 #[cfg(test)]
 mod batch_tests;

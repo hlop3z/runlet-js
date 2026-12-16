@@ -88,7 +88,6 @@ For builders and operators (a bit more advanced):
 - **Design notes (rationale)** — the architecture deep-dives, the "why": [resilience](design/resilience.md)
   (timeouts, bulkheads, fairness), [composable core](design/composable-core.md)
   (the two built-ins and composing your own capability),
-  [multitenant trust](design/multitenant-trust.md) (trusted-identity mode),
   [pooled capabilities](design/pooled-capabilities.md) (PgBouncer),
   [script registry](design/script-registry.md), and
   [injectable modules](design/injectable-modules.md).

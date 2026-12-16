@@ -100,11 +100,6 @@ pub(crate) fn insert_io<T: Serialize>(
     }
 }
 
-/// Counts the operations recorded for capability `name` in the `meta.io` map (0 if absent).
-pub(crate) fn io_count(io: &BTreeMap<String, Value>, name: &str) -> usize {
-    io.get(name).and_then(Value::as_array).map_or(0, Vec::len)
-}
-
 /// `skip_serializing_if` predicate: an empty effects list is omitted, so a run that never called
 /// `emit` stays byte-compatible with the prior `{data, error, meta}` response contract.
 pub(crate) const fn effects_empty(effects: &[Effect]) -> bool {
@@ -112,8 +107,8 @@ pub(crate) const fn effects_empty(effects: &[Effect]) -> bool {
 }
 
 /// Success response: JS-produced `{data, error}` as borrowed `RawValue` + Rust meta, plus the
-/// tagged `emit` effects (omitted when empty) and — only when the trusted gateway requested
-/// diagnostic capture — the `logs` mirror (omitted otherwise, keeping the response byte-compatible).
+/// tagged `emit` effects (omitted when empty) and the diagnostic `logs` (omitted when nothing was
+/// logged, keeping the response byte-compatible).
 #[derive(Debug, Serialize)]
 pub(crate) struct Response<'a> {
     /// The data field from the JS handler (borrowed, never copied).
@@ -125,14 +120,14 @@ pub(crate) struct Response<'a> {
     /// The ordered `emit(kind, value)` effects; absent when the handler emitted nothing.
     #[serde(skip_serializing_if = "effects_empty")]
     pub(crate) effects: &'a [Effect],
-    /// The gateway-gated diagnostic `logs` mirror; `None` (omitted) unless capture was requested.
+    /// The captured diagnostic `logs`; `None` (omitted) when nothing was logged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) logs: Option<&'a [LogEntry]>,
 }
 
 /// System-error response: `data` is `null`, `error` is the structured envelope. Carries any
 /// effects emitted before the failure (capture-on-failure); the list is omitted when empty. The
-/// `logs` mirror is present only when the trusted gateway requested capture (capture-on-failure).
+/// diagnostic `logs` captured before the failure are carried likewise (omitted when none).
 #[derive(Debug, Serialize)]
 pub(crate) struct SystemErrorResponse<'a> {
     /// Always `null` on a system error.
@@ -144,7 +139,7 @@ pub(crate) struct SystemErrorResponse<'a> {
     /// Effects emitted before the failure; absent when none.
     #[serde(skip_serializing_if = "effects_empty")]
     pub(crate) effects: &'a [Effect],
-    /// The gateway-gated diagnostic `logs` mirror; `None` (omitted) unless capture was requested.
+    /// The captured diagnostic `logs`; `None` (omitted) when nothing was logged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) logs: Option<&'a [LogEntry]>,
 }
@@ -284,8 +279,7 @@ pub(crate) fn projected_error_response(
 }
 
 /// [`projected_error_response`] carrying any effects captured before an execution error
-/// (capture-on-failure) and — when the trusted gateway requested capture — the diagnostic `logs`
-/// mirror. Pre-execution errors have no effects/logs and go through the thin wrapper.
+/// (capture-on-failure) and the diagnostic `logs` captured before it. Pre-execution errors have no effects/logs and go through the thin wrapper.
 pub(crate) fn projected_error_response_with_effects(
     error: ErrorEnvelope,
     meta: Meta,
@@ -317,8 +311,8 @@ pub(crate) fn system_error_response(error: ErrorEnvelope, status: u16, meta: Met
 }
 
 /// Serializes a `{ data: null, error, meta, effects?, logs? }` response at the given status,
-/// carrying any effects captured before the failure (omitted when empty) and the gateway-gated
-/// diagnostic `logs` mirror (omitted unless capture was requested).
+/// carrying any effects captured before the failure (omitted when empty) and the diagnostic
+/// `logs` captured before it (omitted when none).
 pub(crate) fn system_error_response_with_effects(
     error: ErrorEnvelope,
     status: u16,

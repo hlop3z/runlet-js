@@ -1,7 +1,5 @@
 //! Request/response data types and shared application state for the HTTP handler.
 
-use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, LazyLock};
 
 use serde::Deserialize;
@@ -9,6 +7,7 @@ use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
 
 use runlet_core::config::EngineConfig;
+use runlet_core::engine::LogLevel;
 use runlet_core::host::LogicHost;
 use runlet_core::metrics::Metrics;
 use runlet_core::partition::PartitionLimiter;
@@ -16,10 +15,7 @@ use runlet_core::registry::ScriptRegistry;
 use runlet_core::s3::S3Config;
 use runlet_core::sys::SysConfig;
 
-use crate::config::{BatchConfig, TrustedHeaders};
-use crate::contract::ContractVerifier;
-use crate::events::Sink;
-use crate::quota::TenantQuota;
+use crate::config::BatchConfig;
 
 /// Shared application state for the router: the logic host, the script registry, and
 /// the concurrency bulkhead.
@@ -46,24 +42,9 @@ pub(crate) struct AppState {
     pub(crate) metrics: Arc<Metrics>,
     /// Configured global bulkhead capacity, surfaced as the `_total` permit gauge.
     pub(crate) bulkhead_capacity: usize,
-    /// Shared-secret bearer token gating `/execute`. In trusted-header mode this is the
-    /// edge→box **service credential** (defense in depth with the `NetworkPolicy`). `None` = no
-    /// in-process auth (loopback or `allow_unauthenticated`).
+    /// Shared-secret bearer token gating `/execute` — the gateway→box service credential. `None` =
+    /// no in-process auth (loopback or `allow_unauthenticated`).
     pub(crate) access_token: Option<Arc<str>>,
-    /// Trusted-identity ("nexus edge") mode. When set, `/execute` derives identity from the
-    /// configured trusted headers, rejects anonymous/suspended, and keys fairness/cache/
-    /// quota off the trusted tenant id. `None` = single-tenant behavior (caller-asserted partition).
-    pub(crate) trusted: Option<Arc<TrustedRuntime>>,
-    /// Per-tenant usage + audit event sink (Change C). `None` when event emission is disabled;
-    /// every emit site is a no-op then. Non-blocking + fail-open (see `events.rs`).
-    pub(crate) events: Option<Arc<dyn Sink>>,
-    /// Live handle to the dropped-events counter, rendered as `runlet_events_dropped_total` (the
-    /// backpressure signal). `None` when events are disabled.
-    pub(crate) event_dropped: Option<Arc<AtomicU64>>,
-    /// Live handle to the diagnostic-log dropped-events counter, rendered as
-    /// `runlet_log_events_dropped_total` (the isolated log-channel backpressure signal, D4). `None`
-    /// when events are disabled.
-    pub(crate) log_event_dropped: Option<Arc<AtomicU64>>,
     /// `POST /batch` fan-out caps (item count + combined-input / total-response byte bounds). Copied
     /// from server config; the single-`/execute` path never reads it.
     pub(crate) batch: BatchConfig,
@@ -103,24 +84,6 @@ pub(crate) struct RespCfg {
     pub(crate) retry_after_seconds: u32,
 }
 
-/// Resolved trusted-header-mode runtime state, shared into the handler. Present only when
-/// `trusted.enabled`.
-#[derive(Debug)]
-pub(crate) struct TrustedRuntime {
-    /// The configured trusted header names.
-    pub(crate) headers: TrustedHeaders,
-    /// Coarse capability→required-entitlement gate (empty = no member gating).
-    pub(crate) capability_entitlements: HashMap<String, String>,
-    /// Box-wide principal-kind admission allowlist (empty = admit every kind). When non-empty, only a
-    /// request whose verified `principal_kind` is a member is admitted (an absent kind fails closed).
-    pub(crate) allowed_principal_kinds: Vec<String>,
-    /// Per-tenant plan-gated quota accountant. `None` when quota is disabled.
-    pub(crate) quota: Option<TenantQuota>,
-    /// Signed-contract verifier. `Some` only when the `trusted.contract` sub-mode is enabled; when
-    /// `None` the plain trusted-header path is used (a non-nexus edge can still stand in).
-    pub(crate) contract: Option<Arc<ContractVerifier>>,
-}
-
 /// Pre-allocated `Box<RawValue>` for `{}` — used as default context.
 pub(crate) static DEFAULT_CONTEXT: LazyLock<Box<RawValue>> =
     LazyLock::new(|| RawValue::from_string("{}".into()).unwrap_or_else(|_err| unreachable!()));
@@ -136,11 +99,14 @@ pub(crate) struct ExecRequest {
     pub(crate) script: Option<String>,
     /// Registered-script key to execute (exactly one of `script` / `key`).
     pub(crate) key: Option<String>,
-    /// Caller-asserted partition key for per-partition fairness (Tier 5), single-tenant mode only.
-    /// The `X-Partition-Key` header takes precedence over this field. **Ignored in trusted-header
-    /// mode**, where the fairness key is the trusted tenant id (a caller cannot pick its bucket).
+    /// Partition key for per-partition fairness (Tier 5) and the handler bytecode-cache namespace.
+    /// The `X-Partition-Key` header takes precedence over this field; absent ⇒ shared default.
     #[serde(default)]
     pub(crate) partition: Option<String>,
+    /// Per-request diagnostic-log floor override (`trace`/`debug`/`info`/`warn`/`error`). Absent ⇒
+    /// the configured floor. An unknown level name fails body extraction (`400 MALFORMED_REQUEST`).
+    #[serde(default)]
+    pub(crate) log_level: Option<LogLevel>,
     /// Raw context passed straight to `QuickJS` — never deserialized in Rust.
     #[serde(default = "default_context")]
     pub(crate) context: Box<RawValue>,

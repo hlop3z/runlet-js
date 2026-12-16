@@ -94,7 +94,7 @@ audited residual gaps were closed (all incremental, no redesign):
   assumed from the `url` crate.
 - **Production boot guard** (`runlet/src/config.rs`): `debug` (private-IP relax) or a wildcard
   `*` host allowlist on a non-loopback bind refuses to start unless
-  `trusted.assert_network_isolation` is set — mirroring the trusted-mode guard.
+  `assert_network_isolation` is set (the operator's claim that only the gateway can reach it).
 
 **Independent second line (deployment, not code).** The in-engine guard is necessary but not
 sufficient. The recommended second, *independent* layer is **network-layer egress control** — a

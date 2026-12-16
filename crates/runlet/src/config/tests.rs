@@ -1,6 +1,7 @@
 //! The fail-closed exposure gate (`check_exposure`): a non-loopback bind requires either a
 //! token or the explicit `allow_unauthenticated` opt-out.
 
+use super::guards::reject_removed_sections;
 use super::{Config, ServerConfig};
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -139,21 +140,6 @@ fn telemetry_block_parses() {
     );
 }
 
-/// Events emission is off by default with a sane buffer; a block parses enabled + buffer.
-#[test]
-fn events_defaults_and_parse() {
-    let cfg = Config::default();
-    assert!(!cfg.events.enabled, "events off by default (inert)");
-    assert_eq!(cfg.events.buffer, 4096);
-
-    let json = r#"{"events":{"enabled":true,"buffer":256}}"#;
-    let parsed = serde_json::from_str::<Config>(json);
-    assert!(parsed.is_ok(), "events block should parse");
-    let parsed_cfg = parsed.unwrap_or_default();
-    assert!(parsed_cfg.events.enabled);
-    assert_eq!(parsed_cfg.events.buffer, 256);
-}
-
 /// Batch caps are present with modest defaults; a block parses overrides.
 #[test]
 fn batch_defaults_and_parse() {
@@ -202,56 +188,6 @@ fn retry_policy_defaults_and_parse() {
     assert_eq!(parsed.retry_after_seconds, 30);
 }
 
-/// Builds a config in trusted-header mode with a chosen bind + isolation assertion. A token is
-/// set so the base `access_token` guard passes and only the trusted-isolation guard is exercised.
-fn trusted_cfg(host: IpAddr, assert_isolation: bool) -> Config {
-    let mut cfg = exposure_cfg(host, Some("edge-cred"), false);
-    cfg.trusted.enabled = true;
-    cfg.trusted.assert_network_isolation = assert_isolation;
-    cfg
-}
-
-/// Trusted mode on a loopback bind never needs the isolation assertion.
-#[test]
-fn trusted_loopback_needs_no_isolation() {
-    let cfg = trusted_cfg(IpAddr::V4(Ipv4Addr::LOCALHOST), false);
-    assert!(
-        cfg.check_exposure().is_ok(),
-        "loopback trusted mode is fine without asserting isolation"
-    );
-}
-
-/// Trusted mode on an exposed bind without asserted isolation refuses to start.
-#[test]
-fn trusted_exposed_without_isolation_fails_closed() {
-    let cfg = trusted_cfg(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), false);
-    assert!(
-        cfg.check_exposure().is_err(),
-        "exposed trusted mode must refuse without asserted isolation"
-    );
-}
-
-/// Asserting isolation unlocks an exposed trusted-mode bind.
-#[test]
-fn trusted_exposed_with_isolation_ok() {
-    let cfg = trusted_cfg(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), true);
-    assert!(
-        cfg.check_exposure().is_ok(),
-        "asserted isolation unlocks an exposed trusted-mode bind"
-    );
-}
-
-/// Trusted mode disabled leaves an exposed (token-gated) bind unaffected by the isolation guard.
-#[test]
-fn trusted_disabled_ignores_isolation_guard() {
-    let mut cfg = exposure_cfg(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), Some("tok"), false);
-    cfg.trusted.enabled = false;
-    assert!(
-        cfg.check_exposure().is_ok(),
-        "isolation guard applies only when trusted mode is enabled"
-    );
-}
-
 /// `debug` (SSRF relaxation) on an exposed bind without asserted isolation refuses to start.
 #[test]
 fn debug_relaxation_exposed_fails_closed() {
@@ -290,7 +226,7 @@ fn debug_relaxation_loopback_ok() {
 fn ssrf_relaxation_with_isolation_ok() {
     let mut cfg = exposure_cfg(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), Some("tok"), false);
     cfg.debug = true;
-    cfg.trusted.assert_network_isolation = true;
+    cfg.assert_network_isolation = true;
     assert!(
         cfg.check_exposure().is_ok(),
         "asserted isolation unlocks an exposed relaxed-SSRF bind"
@@ -307,61 +243,28 @@ fn no_relaxation_exposed_ok() {
     );
 }
 
-/// Enables the contract sub-mode with all three required fields set (so the contract boot guard
-/// passes and only the principal-kind guard is under test).
-fn with_valid_contract(cfg: &mut Config) {
-    cfg.trusted.enabled = true;
-    cfg.trusted.contract.enabled = true;
-    cfg.trusted.contract.jwks_url = "https://id.example/.well-known/jwks.json".to_owned();
-    cfg.trusted.contract.issuer = "https://id.example".to_owned();
-    cfg.trusted.contract.audience = "box-pool".to_owned();
+/// A config file still carrying a removed section (`trusted` or `events`) is refused at load, and
+/// the error names the section — never silently ignored.
+#[test]
+fn removed_sections_fail_to_load() {
+    for key in ["trusted", "events"] {
+        let raw = serde_json::json!({ key: { "enabled": true } });
+        let map = raw.as_object().cloned().unwrap_or_default();
+        let result = reject_removed_sections(&map);
+        let message = result.err().map(|err| err.to_string()).unwrap_or_default();
+        assert!(
+            message.contains(&format!("`{key}`")),
+            "removed section `{key}` must be refused by name, got: {message:?}"
+        );
+    }
 }
 
-/// A non-empty `allowed_principal_kinds` without the contract sub-mode refuses to start — kind is
-/// populated only by a verified contract, so the box would otherwise deny every request.
+/// A clean config (no removed section) passes the removed-section check and still deserializes.
 #[test]
-fn principal_kind_allowlist_without_contract_fails_closed() {
-    let mut cfg = exposure_cfg(IpAddr::V4(Ipv4Addr::LOCALHOST), None, false);
-    cfg.trusted.enabled = true;
-    cfg.trusted.allowed_principal_kinds = vec!["service".to_owned()];
-    assert!(
-        cfg.check_exposure().is_err(),
-        "an allowlist without the contract sub-mode must refuse to start"
-    );
-}
-
-/// A non-empty `allowed_principal_kinds` with the contract sub-mode enabled starts.
-#[test]
-fn principal_kind_allowlist_with_contract_ok() {
-    let mut cfg = exposure_cfg(IpAddr::V4(Ipv4Addr::LOCALHOST), None, false);
-    with_valid_contract(&mut cfg);
-    cfg.trusted.allowed_principal_kinds = vec!["service".to_owned()];
-    assert!(
-        cfg.check_exposure().is_ok(),
-        "an allowlist with the contract sub-mode is a valid config"
-    );
-}
-
-/// An empty `allowed_principal_kinds` (the default) is unaffected by the guard — the box starts
-/// with the contract sub-mode off, preserving prior behavior.
-#[test]
-fn empty_principal_kind_allowlist_without_contract_ok() {
-    let cfg = exposure_cfg(IpAddr::V4(Ipv4Addr::LOCALHOST), None, false);
-    assert!(
-        cfg.check_exposure().is_ok(),
-        "the default empty allowlist imposes no contract requirement"
-    );
-}
-
-/// An `allowed_principal_kinds` entry outside the known kind set refuses to start (a typo is a boot
-/// error, not a silent runtime all-deny).
-#[test]
-fn principal_kind_allowlist_unknown_kind_fails_closed() {
-    let mut cfg = exposure_cfg(IpAddr::V4(Ipv4Addr::LOCALHOST), None, false);
-    with_valid_contract(&mut cfg);
-    cfg.trusted.allowed_principal_kinds = vec!["services".to_owned()];
-    assert!(
-        cfg.check_exposure().is_err(),
-        "an unknown kind name must refuse to start"
-    );
+fn clean_config_still_loads() {
+    let raw = serde_json::json!({ "debug": false, "assert_network_isolation": true });
+    let map = raw.as_object().cloned().unwrap_or_default();
+    assert!(reject_removed_sections(&map).is_ok());
+    let parsed = serde_json::from_value::<Config>(serde_json::Value::Object(map));
+    assert!(parsed.is_ok_and(|cfg| cfg.assert_network_isolation));
 }

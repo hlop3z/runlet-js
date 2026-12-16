@@ -14,12 +14,9 @@ use runlet_core::host::Outcome;
 use runlet_core::metrics::Metrics;
 use runlet_core::sandbox;
 
-use crate::identity::TrustedIdentity;
-
 use super::{
     AppState, BatchEnv, BatchItem, Envelope, ExecuteBlocking, Meta, RAW_NULL, RenderedItem,
-    base_error_meta, batch_item_authz, batch_item_quota, build_shared_context,
-    context_with_reserved, emit_denied, emit_executed, engine_error_outcome, execute_blocking,
+    base_error_meta, build_shared_context, context_with_reserved, execute_blocking,
     projected_error_response, record_capability_latencies, render_error_item, request_error,
     resolve_script,
 };
@@ -41,12 +38,8 @@ pub(crate) enum LifecyclePhase {
 pub(crate) struct LifecycleCtx<'a> {
     /// Shared application state.
     pub(crate) state: &'a AppState,
-    /// The request's trusted identity (shared with the items), if any.
-    pub(crate) identity: Option<&'a TrustedIdentity>,
     /// The request's fairness/cache key (shared with the items).
     pub(crate) partition: Option<&'a str>,
-    /// The batch correlation id.
-    pub(crate) trace_id: &'a str,
     /// The phase invocation (script/key/config; its `context` field is superseded by `context_json`).
     pub(crate) item: BatchItem,
     /// The fully-merged context handed to the handler.
@@ -54,16 +47,14 @@ pub(crate) struct LifecycleCtx<'a> {
 }
 
 /// Runs one `before`/`after` phase through the **same per-invocation gates an item gets** (resolve →
-/// size → authz → quota debit → session → admit → execute), returning the structured outcome (design
-/// D2). A lifecycle phase is never a cheaper unit of admission/quota/billing than an item; it runs
+/// size → admit → execute), returning the structured outcome (design D2). A lifecycle phase is never
+/// a cheaper unit of admission than an item; it runs
 /// alone (sequentially, outside the fan-out) so it needs no fair-share slot, only the global bulkhead
 /// permit that protects the blocking threads.
 pub(crate) async fn run_lifecycle_phase(ctx: LifecycleCtx<'_>) -> LifecyclePhase {
     let LifecycleCtx {
         state,
-        identity,
         partition,
-        trace_id,
         item,
         context_json,
     } = ctx;
@@ -80,7 +71,6 @@ pub(crate) async fn run_lifecycle_phase(ctx: LifecycleCtx<'_>) -> LifecyclePhase
         Ok(source) => source,
         Err(boxed) => {
             let (_status, envelope) = *boxed;
-            emit_denied(state, identity, trace_id, "SCRIPT_NOT_FOUND", None).await;
             return LifecyclePhase::Failure(envelope);
         }
     };
@@ -92,20 +82,8 @@ pub(crate) async fn run_lifecycle_phase(ctx: LifecycleCtx<'_>) -> LifecyclePhase
         state.engine_cfg.max_script_size,
         state.engine_cfg.max_context_size,
     ) {
-        emit_denied(state, identity, trace_id, "INPUT_TOO_LARGE", None).await;
         return LifecyclePhase::Failure(request_error(code, message));
     }
-
-    // Same per-invocation member-capability authz + quota debit an item gets (RQ3): a lifecycle phase
-    // counts against quota, so a batch with a `before`/`after` is never cheaper than the equivalent
-    // single requests. The quota guard is held across this phase's execution.
-    if let Some(envelope) = batch_item_authz(state, identity, &config, trace_id).await {
-        return LifecyclePhase::Failure(envelope);
-    }
-    let _quota = match batch_item_quota(state, identity, trace_id).await {
-        Ok(guard) => guard,
-        Err(envelope) => return LifecyclePhase::Failure(*envelope),
-    };
 
     // A lifecycle phase runs alone; acquire only the global bulkhead permit (protects blocking
     // threads), not the batch's fair-share gate.
@@ -123,36 +101,25 @@ pub(crate) async fn run_lifecycle_phase(ctx: LifecycleCtx<'_>) -> LifecyclePhase
     })
     .await;
 
-    let exec_time_us = start.elapsed().as_micros();
-    let base_meta = Meta::new(
-        trace_id.to_owned(),
-        script_bytes,
-        context_bytes,
-        exec_time_us,
-    )
-    .with_partition(partition.map(str::to_owned));
-    lifecycle_outcome(state, identity, result, base_meta).await
+    lifecycle_outcome(state, result, start.elapsed().as_micros())
 }
 
 /// Classifies a lifecycle phase's execution outcome (mirrors [`render_executed_item`] but extracts the
-/// handler `data` instead of rendering an envelope): emits the per-invocation usage/audit events +
-/// records metrics on every path, then yields `Success(data)` or `Failure(envelope)`.
-pub(crate) async fn lifecycle_outcome(
+/// handler `data` instead of rendering an envelope): records metrics on every path, then yields
+/// `Success(data)` or `Failure(envelope)`.
+pub(crate) fn lifecycle_outcome(
     state: &AppState,
-    identity: Option<&TrustedIdentity>,
     result: Result<Result<Outcome, EngineError>, task::JoinError>,
-    base_meta: Meta,
+    exec_time_us: u128,
 ) -> LifecyclePhase {
     let metrics: &Metrics = &state.metrics;
     let cfg = state.resp_cfg();
-    metrics.observe_execution(base_meta.exec_time_us);
+    metrics.observe_execution(exec_time_us);
     match result {
         Ok(Ok(exec)) => {
             record_capability_latencies(metrics, &exec.metrics);
-            let meta = base_meta.with_metrics(exec.metrics);
             match exec.result {
                 ExecOutcome::Success(js_json) => {
-                    emit_executed(state, identity, &meta, "success").await;
                     metrics.record_success();
                     match serde_json::from_str::<Envelope<'_>>(&js_json) {
                         Ok(env) => LifecyclePhase::Success(
@@ -168,8 +135,6 @@ pub(crate) async fn lifecycle_outcome(
                     }
                 }
                 ExecOutcome::Error(engine_err) => {
-                    let outcome = engine_error_outcome(&engine_err);
-                    emit_executed(state, identity, &meta, outcome).await;
                     metrics.record_engine_error(&engine_err);
                     LifecyclePhase::Failure(
                         engine_err.into_envelope(cfg.error_debug, cfg.timeout_retryable),
@@ -178,8 +143,6 @@ pub(crate) async fn lifecycle_outcome(
             }
         }
         Ok(Err(engine_err)) => {
-            let outcome = engine_error_outcome(&engine_err);
-            emit_executed(state, identity, &base_meta, outcome).await;
             metrics.record_engine_error(&engine_err);
             LifecyclePhase::Failure(
                 engine_err.into_envelope(cfg.error_debug, cfg.timeout_retryable),
@@ -187,8 +150,6 @@ pub(crate) async fn lifecycle_outcome(
         }
         Err(join_err) => {
             let engine_err = EngineError::Internal(format!("task panicked: {join_err}"));
-            let outcome = engine_error_outcome(&engine_err);
-            emit_executed(state, identity, &base_meta, outcome).await;
             metrics.record_engine_error(&engine_err);
             LifecyclePhase::Failure(
                 engine_err.into_envelope(cfg.error_debug, cfg.timeout_retryable),
@@ -212,9 +173,7 @@ pub(crate) async fn run_before_phase(
             let context_json = item.context.get().to_owned();
             match run_lifecycle_phase(LifecycleCtx {
                 state: env.state,
-                identity: env.identity,
                 partition: env.partition,
-                trace_id: env.trace_id,
                 item,
                 context_json,
             })
@@ -233,14 +192,6 @@ pub(crate) async fn run_before_phase(
         return Ok(None);
     };
     if json.len() > env.state.batch.max_shared_bytes {
-        emit_denied(
-            env.state,
-            env.identity,
-            env.trace_id,
-            "SHARED_CONTEXT_TOO_LARGE",
-            None,
-        )
-        .await;
         let envelope = request_error(
             "SHARED_CONTEXT_TOO_LARGE",
             format!(
@@ -288,9 +239,7 @@ pub(crate) async fn run_after_phase(
 
     match run_lifecycle_phase(LifecycleCtx {
         state: env.state,
-        identity: env.identity,
         partition: env.partition,
-        trace_id: env.trace_id,
         item,
         context_json,
     })

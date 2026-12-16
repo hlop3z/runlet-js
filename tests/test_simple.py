@@ -53,7 +53,7 @@ class Runner:
 
     def check(self, name: str, ok: bool):
         """Record a boolean assertion (for tests that post outside the default BASE_URL,
-        e.g. a dedicated trusted-mode box, where `test()` can't be used)."""
+        e.g. a dedicated telemetry box, where `test()` can't be used)."""
         if ok:
             self.passed += 1
             print(f"  \033[32mPASS\033[0m {name}")
@@ -90,7 +90,7 @@ def _post(body: dict, headers: dict | None = None) -> dict | None:
 def _post_status(url: str, body: dict, headers: dict | None = None):
     """POST to an explicit URL, returning `(http_status, parsed_envelope)`. Unlike `_post`
     (which targets BASE_URL and hides the status), this keeps the status so a caller can assert
-    on the code â€” used by the trusted-mode box which runs on its own port."""
+    on the code â€” used by the dedicated boxes that run on their own ports."""
     data = json.dumps(body).encode()
     hdrs = {"Content-Type": "application/json"}
     if headers:
@@ -827,8 +827,8 @@ def test_partition_fairness(t: Runner):
 def test_batch(t: Runner):
     """POST /batch: order preservation + per-item id echo, partial-failure isolation, item
     isolation, batch-level caps (empty / over-max / malformed item), and the D6 response-size
-    truncation. Per-item quota/authz (trusted mode) are covered by the Rust unit tests; this
-    section exercises the non-trusted, deterministic surface end-to-end."""
+    truncation. Per-item size limits are also covered by the Rust unit tests; this section
+    exercises the deterministic surface end-to-end."""
     t.section("Batch endpoint (/batch)")
 
     def results_of(resp):
@@ -1238,123 +1238,45 @@ def _start_servers() -> list:
     return [runlet]
 
 
-def _start_trusted_box(port: int = 3010):
-    """Start a dedicated `runlet` in trusted-header mode on a loopback port, for the N5 acting-org
-    gate. The gate fires before execution, and the probe script is
-    deterministic. Loopback needs no `assert_network_isolation`. Returns `(proc, base_url)` or
-    `(None, None)` if the box could not be built/started (the caller self-skips)."""
+def test_logs_channel(t: Runner):
+    """Diagnostic logs ride the `/execute` response ungated: present when the handler logged,
+    absent otherwise, with a per-request `log_level` floor override; an unknown level is a `400`."""
+    t.section("Diagnostic logs channel (response-only, ungated)")
+    url = f"{BASE_URL}/execute"
+
+    st, r = _post_status(url, h("log.info('hello {n}', { n: 1 }); return json(1, null);"))
+    logs = (r or {}).get("logs") or []
+    t.check("logs surface when the handler logs (no header needed)",
+            st == 200 and len(logs) == 1 and logs[0].get("message") == "hello 1")
+
+    st, r = _post_status(url, h("return json(1, null);"))
+    t.check("no logs field when nothing was logged", st == 200 and "logs" not in (r or {}))
+
+    st, r = _post_status(url, h("log.warn('before'); throw new Error('boom');"))
+    logs = (r or {}).get("logs") or []
+    t.check("logs survive a handler failure (partial trail)",
+            st is not None and st >= 400 and logs and logs[0].get("message") == "before")
+
+    debug = h("log.debug('dbg'); return json(1, null);")
+    st, r = _post_status(url, dict(debug, log_level="debug"))
+    logs = (r or {}).get("logs") or []
+    t.check("log_level override records a below-default entry",
+            st == 200 and logs and logs[0].get("message") == "dbg")
+    st, r = _post_status(url, debug)
+    t.check("without the override the configured floor applies",
+            st == 200 and "logs" not in (r or {}))
+
+    st, r = _post_status(url, dict(debug, log_level="loud"))
+    t.check("unknown log_level is a 400 MALFORMED_REQUEST",
+            st == 400 and ((r or {}).get("error") or {}).get("code") == "MALFORMED_REQUEST")
+
+
+def _boot_exits(name: str, cfg: dict) -> bool:
+    """Start the built `runlet` with `cfg` in its own run dir and return True if it refuses to
+    start (exits non-zero within the timeout)."""
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    run_dir = os.path.join(repo, ".test-run", "trusted")
+    run_dir = os.path.join(repo, ".test-run", name)
     os.makedirs(run_dir, exist_ok=True)
-    cfg = {"server": {"host": "127.0.0.1", "port": port}, "trusted": {"enabled": True}}
-    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh)
-    try:
-        subprocess.run(["cargo", "build", "-p", "runlet"], cwd=repo, check=True)
-    except Exception:
-        return None, None
-    binpath = os.path.join(repo, "target", "debug", "runlet")
-    proc = subprocess.Popen(
-        [binpath], cwd=run_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    url = f"http://127.0.0.1:{port}/execute"
-    probe = h("return json(1, null);")
-    acting = {"x-workspace-id": "ws_probe", "x-tenant-scope": "acting"}
-    for _ in range(40):
-        st, _r = _post_status(url, probe, acting)
-        if st is not None:
-            return proc, url
-        time.sleep(0.5)
-    proc.terminate()
-    return None, None
-
-
-def test_trusted_acting_scope(t: Runner):
-    """Nexus N5: in trusted-header mode a tenant-scoped request must carry `x-tenant-scope: acting`
-    (the edge's acting-org assertion) or it is rejected `403 ACTING_SCOPE_REQUIRED` before any
-    execution. Runs against a dedicated trusted-mode box on its own port."""
-    t.section("Trusted-mode acting-org assurance (nexus N5)")
-    proc, url = _start_trusted_box()
-    if proc is None:
-        print("  \033[33mSKIP\033[0m trusted-mode box failed to build/start â€” asserts skipped\n")
-        return
-    try:
-        script = h("return json(1, null);")
-        tenant = {"x-workspace-id": "ws_a"}
-
-        st, r = _post_status(url, script, {**tenant, "x-tenant-scope": "acting"})
-        t.check("acting-org request executes (200, data == 1)",
-                st == 200 and r is not None and r.get("data") == 1)
-
-        st, r = _post_status(url, script, tenant)
-        t.check("missing scope rejected 403 ACTING_SCOPE_REQUIRED",
-                st == 403 and _err_code(r) == "ACTING_SCOPE_REQUIRED")
-
-        st, r = _post_status(url, script, {**tenant, "x-tenant-scope": "home"})
-        t.check("non-acting scope rejected 403 ACTING_SCOPE_REQUIRED",
-                st == 403 and _err_code(r) == "ACTING_SCOPE_REQUIRED")
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
-
-
-def _start_contract_box(port: int = 3015):
-    """Start a `runlet` with the `trusted.contract` sub-mode enabled, pointed at an unreachable JWKS
-    endpoint. The fail-closed rejection paths (missing / malformed contract) fire before any JWKS
-    fetch, so an unreachable endpoint is fine for asserting them deterministically — no ES256 signer
-    is needed. Returns `(proc, base_url)` or `(None, None)` on build/start failure (caller self-skips).
-    """
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    run_dir = os.path.join(repo, ".test-run", "contract")
-    os.makedirs(run_dir, exist_ok=True)
-    cfg = {
-        "server": {"host": "127.0.0.1", "port": port},
-        "trusted": {
-            "enabled": True,
-            "contract": {
-                "enabled": True,
-                # Nothing listens here — the missing/malformed-contract rejections never reach it.
-                "jwks_url": "http://127.0.0.1:1/jwks.json",
-                "issuer": "https://identity.test",
-                "audience": "runlet-test",
-            },
-        },
-    }
-    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh)
-    try:
-        subprocess.run(["cargo", "build", "-p", "runlet"], cwd=repo, check=True)
-    except Exception:
-        return None, None
-    binpath = os.path.join(repo, "target", "debug", "runlet")
-    proc = subprocess.Popen(
-        [binpath], cwd=run_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    url = f"http://127.0.0.1:{port}/execute"
-    probe = h("return json(1, null);")
-    # With the sub-mode on, an un-contracted probe returns 403 (not None), which still proves the
-    # server is accepting connections — use that for readiness.
-    for _ in range(40):
-        st, _r = _post_status(url, probe, {"x-workspace-id": "ws_probe"})
-        if st is not None:
-            return proc, url
-        time.sleep(0.5)
-    proc.terminate()
-    return None, None
-
-
-def _contract_boot_rejects_incomplete(port: int) -> bool:
-    """Boot guard: `trusted.contract.enabled` with an empty `jwks_url` must refuse to start (there is
-    no safe default for the JWKS source / issuer / audience). Returns True if the process exits."""
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    run_dir = os.path.join(repo, ".test-run", "contract-incomplete")
-    os.makedirs(run_dir, exist_ok=True)
-    cfg = {
-        "server": {"host": "127.0.0.1", "port": port},
-        # Enabled but no jwks_url/issuer/audience — the boot guard must abort.
-        "trusted": {"enabled": True, "contract": {"enabled": True}},
-    }
     with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as fh:
         json.dump(cfg, fh)
     binpath = os.path.join(repo, "target", "debug", "runlet")
@@ -1369,44 +1291,15 @@ def _contract_boot_rejects_incomplete(port: int) -> bool:
         return False
 
 
-def test_contract_verification(t: Runner):
-    """`trusted.contract` sub-mode fail-closed behavior: with signed-contract verification enabled, an
-    identity-enriched request MUST carry a verifiable `x-identity-contract`. A missing or malformed
-    contract is rejected `403` before any execution — the acting-scope header alone no longer
-    suffices — and an incomplete sub-mode config refuses to boot. The ES256 happy-path (a validly
-    signed contract) is unit-tested in `contract.rs`; this section proves the box-side fail-closed
-    wiring end to end without needing a live signer."""
-    t.section("Trusted-mode signed-contract sub-mode (fail-closed)")
-    proc, url = _start_contract_box()
-    if proc is None:
-        print("  \033[33mSKIP\033[0m contract-mode box failed to build/start â€” asserts skipped\n")
-        # Still exercise the boot guard, which needs no running server.
-        t.check("boot guard refuses an incomplete contract config (fail closed)",
-                _contract_boot_rejects_incomplete(3016))
-        return
-    try:
-        script = h("return json(1, null);")
-        acting = {"x-workspace-id": "ws_a", "x-tenant-scope": "acting"}
-
-        # Even a well-formed plain-path request (tenant + acting scope) is refused: the sub-mode
-        # requires the signed contract, so the scope header no longer self-authorizes.
-        st, r = _post_status(url, script, acting)
-        t.check("missing contract rejected 403 CONTRACT_MISSING (scope header no longer suffices)",
-                st == 403 and _err_code(r) == "CONTRACT_MISSING")
-
-        # A garbage token fails at header decode (offline — no JWKS fetch), still fail-closed 403.
-        st, r = _post_status(url, script, {**acting, "x-identity-contract": "not.a.jwt"})
-        t.check("malformed contract rejected 403 CONTRACT_MALFORMED",
-                st == 403 and _err_code(r) == "CONTRACT_MALFORMED")
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
-
-    t.check("boot guard refuses an incomplete contract config (fail closed)",
-            _contract_boot_rejects_incomplete(3016))
+def test_removed_config_refused(t: Runner):
+    """A config still carrying a removed section (`trusted` / `events`) refuses to start instead of
+    silently running without the policy it names."""
+    t.section("Removed config sections refuse to start")
+    server = {"host": "127.0.0.1", "port": 3016}
+    t.check("a `trusted` section refuses to start",
+            _boot_exits("removed-trusted", {"server": server, "trusted": {"enabled": True}}))
+    t.check("an `events` section refuses to start",
+            _boot_exits("removed-events", {"server": server, "events": {"enabled": True}}))
 
 
 def _start_telemetry_box(port: int = 3011):
@@ -1498,97 +1391,6 @@ def test_telemetry_tracing(t: Runner):
             proc.kill()
 
 
-def _start_events_box(port: int = 3012):
-    """Start a dedicated trusted-mode `runlet` with per-tenant events enabled, capturing stdout so
-    the test can read the emitted usage/audit event stream. Returns `(proc, url, log_path)` or
-    `(None, None, None)`."""
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    run_dir = os.path.join(repo, ".test-run", "events")
-    os.makedirs(run_dir, exist_ok=True)
-    cfg = {
-        "server": {"host": "127.0.0.1", "port": port},
-        "trusted": {"enabled": True},
-        "events": {"enabled": True, "buffer": 1024},
-    }
-    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh)
-    try:
-        subprocess.run(["cargo", "build", "-p", "runlet"], cwd=repo, check=True)
-    except Exception:
-        return None, None, None
-    binpath = os.path.join(repo, "target", "debug", "runlet")
-    log_path = os.path.join(run_dir, "stdout.log")
-    logf = open(log_path, "w", encoding="utf-8")  # noqa: SIM115 (held for the child's lifetime)
-    proc = subprocess.Popen([binpath], cwd=run_dir, stdout=logf, stderr=subprocess.STDOUT)
-    url = f"http://127.0.0.1:{port}/execute"
-    probe = h("return json(1, null);")
-    for _ in range(40):
-        st, _r = _post_status(url, probe, {"x-workspace-id": "ws_probe", "x-tenant-scope": "acting"})
-        if st is not None:
-            return proc, url, log_path
-        time.sleep(0.5)
-    proc.terminate()
-    return None, None, None
-
-
-def _read_events(log_path: str) -> list:
-    """Parse the emitted event stream from the box's stdout: JSON lines carrying `event_id`
-    (distinct from the JSON app-log lines)."""
-    events = []
-    with open(log_path, encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict) and "event_id" in obj:
-                events.append(obj)
-    return events
-
-
-def test_per_tenant_events(t: Runner):
-    """Per-tenant usage + audit events: an executed request emits one `usage` + one `allowed`
-    audit event attributed to the tenant; a scope-denied request emits one `denied` audit event
-    with the reason and no usage event. Every event carries `event_id` + `trace_id`."""
-    t.section("Per-tenant usage + audit events")
-    proc, url, log_path = _start_events_box()
-    if proc is None:
-        print("  \033[33mSKIP\033[0m events box failed to build/start â€” asserts skipped\n")
-        return
-    try:
-        script = h("return json(1, null);")
-        # Executed request (acting scope) â†’ usage + allowed audit.
-        st, _r = _post_status(url, script, {"x-workspace-id": "ws_ev", "x-tenant-scope": "acting"})
-        t.check("acting request executes (200)", st == 200)
-        # Denied request (no acting scope) â†’ denied audit, no usage.
-        st2, _r2 = _post_status(url, script, {"x-workspace-id": "ws_ev"})
-        t.check("missing scope rejected (403)", st2 == 403)
-
-        time.sleep(0.6)  # let the writer task flush
-        events = _read_events(log_path)
-        usage = [e for e in events if e.get("type") == "usage" and e.get("tenant") == "ws_ev"]
-        allowed = [e for e in events
-                   if e.get("type") == "audit" and e.get("decision") == "allowed"
-                   and e.get("tenant") == "ws_ev"]
-        denied = [e for e in events
-                  if e.get("type") == "audit" and e.get("decision") == "denied"
-                  and e.get("reason") == "ACTING_SCOPE_REQUIRED"]
-        t.check("usage event emitted for the executed request", len(usage) >= 1)
-        t.check("allowed audit event emitted", len(allowed) >= 1)
-        t.check("denied audit event carries ACTING_SCOPE_REQUIRED", len(denied) >= 1)
-        t.check("every event carries event_id + trace_id",
-                bool(events) and all("event_id" in e and "trace_id" in e for e in events))
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
-
-
 def main():
     procs: list = []
 
@@ -1625,17 +1427,16 @@ def main():
     test_metrics(t)
     test_esm(t)
     test_hasura(t)
+    test_logs_channel(t)
 
-    # Trusted-mode + telemetry + events: each spins up its own dedicated box on a
-    # loopback port, so they run only when this harness owns the local build/run (skipped when
-    # pointed at an already-running / remote server via JSBOX_URL).
+    # Telemetry + boot-guard tests each spin up their own dedicated box on a loopback port, so
+    # they run only when this harness owns the local build/run (skipped when pointed at an
+    # already-running / remote server via JSBOX_URL).
     if procs:
-        test_trusted_acting_scope(t)
-        test_contract_verification(t)
         test_telemetry_tracing(t)
-        test_per_tenant_events(t)
+        test_removed_config_refused(t)
     else:
-        print("\n  \033[33mSKIP\033[0m trusted-mode + telemetry + events tests (external server; harness didn't start it)\n")
+        print("\n  \033[33mSKIP\033[0m telemetry + boot-guard tests (external server; harness didn't start it)\n")
 
     t.summary()
 

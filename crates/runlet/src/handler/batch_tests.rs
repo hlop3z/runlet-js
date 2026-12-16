@@ -1,15 +1,14 @@
 //! `POST /batch` driven directly through the handler: order preservation + `id` echo, per-item
 //! isolation, partial failure, batch-level caps (empty / too-many / xor-key item), the D6
-//! response-size truncation, and — the D5 GraphQL-batch-attack guard — per-item authorization.
-//! Egress is not wired (no broker), so items run deterministic scripts.
+//! response-size truncation, and per-item / per-phase input-size limits. No egress is wired, so
+//! items run deterministic scripts.
 
-use super::{AppState, BatchItem, BatchRequest, RequestConfig, TrustedRuntime, batch};
-use crate::config::{BatchConfig, TrustedHeaders};
-use crate::quota::{PlanLimit, TenantQuota};
+use super::{AppState, BatchItem, BatchRequest, RequestConfig, batch};
+use crate::config::BatchConfig;
 use axum::Json;
 use axum::body::to_bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use runlet_core::config::EngineConfig;
 use runlet_core::host::{HostSettings, LogicHost};
@@ -18,12 +17,11 @@ use runlet_core::modules::ModuleRegistry;
 use runlet_core::pool::JsPool;
 use runlet_core::registry::ScriptRegistry;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-/// Builds an app state with a small warm pool, no broker, and the given trusted runtime.
-fn state(trusted: Option<Arc<TrustedRuntime>>) -> AppState {
+/// Builds an app state with a small warm pool and no egress.
+fn state() -> AppState {
     let mut engine = EngineConfig::default();
     engine
         .resolve_limits()
@@ -49,26 +47,11 @@ fn state(trusted: Option<Arc<TrustedRuntime>>) -> AppState {
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: 8,
         access_token: None,
-        trusted,
-        events: None,
-        event_dropped: None,
-        log_event_dropped: None,
         batch: BatchConfig::default(),
         timeout_retryable: true,
         retry_after_seconds: 1,
         default_currency: None,
     }
-}
-
-/// A trusted runtime with the given capability→entitlement gate and no quota.
-fn trusted_runtime(gate: HashMap<String, String>) -> Arc<TrustedRuntime> {
-    Arc::new(TrustedRuntime {
-        headers: TrustedHeaders::default(),
-        capability_entitlements: gate,
-        allowed_principal_kinds: Vec::new(),
-        quota: None,
-        contract: None,
-    })
 }
 
 /// A batch item running the given inline script (no id, default config).
@@ -80,15 +63,6 @@ fn item(script: &str) -> BatchItem {
         config: RequestConfig::default(),
         id: None,
     }
-}
-
-/// A `HeaderMap` from `(name, value)` pairs.
-fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
-    let mut map = HeaderMap::new();
-    for (name, value) in pairs {
-        drop(map.insert(*name, HeaderValue::from_static(value)));
-    }
-    map
 }
 
 /// Drives `POST /batch` (items only, no lifecycle) and returns `(status, parsed-body)`.
@@ -130,7 +104,7 @@ async fn run_full(
 /// Results preserve request order regardless of completion order, and a client `id` is echoed.
 #[tokio::test]
 async fn preserves_order_and_echoes_id() {
-    let app = state(None);
+    let app = state();
     let items = vec![
         BatchItem {
             id: Some("a".to_owned()),
@@ -162,7 +136,7 @@ async fn preserves_order_and_echoes_id() {
 /// batch reports `ok`/`failed` accordingly — still HTTP 200 (design D4).
 #[tokio::test]
 async fn partial_failure_is_isolated() {
-    let app = state(None);
+    let app = state();
     let items = vec![
         item("function handler(){ return { data: 1 }; }"),
         item("function handler(){ throw new Error('boom'); }"),
@@ -188,7 +162,7 @@ async fn partial_failure_is_isolated() {
 /// Each item runs in a fresh global scope — a mutation by one item is invisible to another.
 #[tokio::test]
 async fn items_are_isolated_from_each_other() {
-    let app = state(None);
+    let app = state();
     let items = vec![
         item("globalThis.leak = 42; function handler(){ return { data: 'set' }; }"),
         item("function handler(){ return { data: typeof globalThis.leak }; }"),
@@ -204,7 +178,7 @@ async fn items_are_isolated_from_each_other() {
 /// An empty batch is rejected whole with a request-category 400 before any item runs.
 #[tokio::test]
 async fn empty_batch_is_rejected() {
-    let app = state(None);
+    let app = state();
     let (status, body) = run(&app, HeaderMap::new(), Vec::new()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "EMPTY_BATCH");
@@ -213,7 +187,7 @@ async fn empty_batch_is_rejected() {
 /// A batch over `max_items` is rejected whole with a 400 and no item executes.
 #[tokio::test]
 async fn too_many_items_is_rejected() {
-    let mut app = state(None);
+    let mut app = state();
     app.batch.max_items = 2;
     let items = vec![
         item("function handler(){ return { data: 1 }; }"),
@@ -228,7 +202,7 @@ async fn too_many_items_is_rejected() {
 /// A malformed item (both `script` and `key`) fails only itself; the rest of the batch runs.
 #[tokio::test]
 async fn malformed_item_fails_only_itself() {
-    let app = state(None);
+    let app = state();
     let items = vec![
         BatchItem {
             key: Some("also-a-key".to_owned()),
@@ -247,7 +221,7 @@ async fn malformed_item_fails_only_itself() {
 /// buffering an unbounded response — the earlier item still returns its data.
 #[tokio::test]
 async fn response_size_cap_truncates_offending_item() {
-    let mut app = state(None);
+    let mut app = state();
     // A small first item fits; the second returns a large blob that clearly blows the cap.
     app.batch.max_response_bytes = 2000;
     let items = vec![
@@ -264,54 +238,31 @@ async fn response_size_cap_truncates_offending_item() {
     );
 }
 
-/// D5 (GraphQL-batch-attack guard): per-item authorization is evaluated for EVERY item — an item
-/// requesting a gated capability the member lacks fails, while a plain item in the same batch
-/// still runs. A batch cannot smuggle an operation past the per-request authz gate.
+/// Input-size limits apply per item: an oversize item fails with the single-execute size error while
+/// the other items in the same batch still run.
 #[tokio::test]
-async fn authorization_is_per_item() {
-    let mut gate = HashMap::new();
-    drop(gate.insert("http".to_owned(), "http.call".to_owned()));
-    let app = state(Some(trusted_runtime(gate)));
-    let hdrs = headers(&[
-        ("x-workspace-id", "ws_a"),
-        ("x-tenant-scope", "acting"),
-        ("x-user-entitlements", "mail.send"),
-    ]);
+async fn size_limit_is_per_item() {
+    let mut app = state();
+    app.engine_cfg.max_script_size = 64;
+    let oversize = format!(
+        "function handler(){{ return {{ data: '{}' }}; }}",
+        "x".repeat(128)
+    );
     let items = vec![
-        BatchItem {
-            config: RequestConfig {
-                allowed_hosts: vec!["example.com".to_owned()],
-                ..RequestConfig::default()
-            },
-            ..item("function handler(){ return { data: 'db' }; }")
-        },
-        item("function handler(){ return { data: 'plain' }; }"),
+        item(&oversize),
+        item("function handler(){ return { data: 1 }; }"),
     ];
-    let (status, body) = run(&app, hdrs, items).await;
+    let (status, body) = run(&app, HeaderMap::new(), items).await;
     assert_eq!(status, StatusCode::OK, "the batch itself is admitted");
     let results = body["results"].as_array().expect("results array");
     assert_eq!(
-        results[0]["error"]["code"], "ENTITLEMENT_REQUIRED",
-        "the item requesting a gated capability is denied per item"
+        results[0]["error"]["code"], "SCRIPT_TOO_LARGE",
+        "the oversize item fails on its own"
     );
-    assert_eq!(
-        results[1]["data"], "plain",
-        "an ungated item in the same batch still runs"
-    );
+    assert_eq!(results[1]["data"], 1, "the other item still runs");
 }
 
 // ===== batch-lifecycle-phases: before → items → after (RQ1–RQ3) =====
-
-/// A trusted runtime carrying a per-tenant quota (and no capability gate).
-fn trusted_runtime_with_quota(quota: TenantQuota) -> Arc<TrustedRuntime> {
-    Arc::new(TrustedRuntime {
-        headers: TrustedHeaders::default(),
-        capability_entitlements: HashMap::new(),
-        allowed_principal_kinds: Vec::new(),
-        quota: Some(quota),
-        contract: None,
-    })
-}
 
 /// A `before`/`after` phase invocation running the given inline script (no id, default config).
 fn phase(script: &str) -> BatchItem {
@@ -322,7 +273,7 @@ fn phase(script: &str) -> BatchItem {
 /// `summary_error`, byte-for-byte the pre-change shape.
 #[tokio::test]
 async fn no_lifecycle_omits_summary_fields() {
-    let app = state(None);
+    let app = state();
     let items = vec![item("function handler(){ return { data: 1 }; }")];
     let (status, body) = run(&app, HeaderMap::new(), items).await;
     assert_eq!(status, StatusCode::OK);
@@ -338,7 +289,7 @@ async fn no_lifecycle_omits_summary_fields() {
 /// completed first) and `after` reduces every item's result (so all items completed first).
 #[tokio::test]
 async fn phases_run_before_items_after() {
-    let app = state(None);
+    let app = state();
     let items = vec![
         item("function handler(ctx){ return { data: ctx.shared.n }; }"),
         item("function handler(ctx){ return { data: ctx.shared.n }; }"),
@@ -364,7 +315,7 @@ async fn phases_run_before_items_after() {
 /// (each item parses its own immutable copy).
 #[tokio::test]
 async fn shared_context_merges_and_is_isolated() {
-    let app = state(None);
+    let app = state();
     let items = vec![
         // Reads the merged view (seed `from_seed`/`k`, before `from_before`/`k`; before wins `k`).
         item(
@@ -402,7 +353,7 @@ async fn shared_context_merges_and_is_isolated() {
 /// is proven by the identical value across items.
 #[tokio::test]
 async fn before_output_is_shared_by_all_items() {
-    let app = state(None);
+    let app = state();
     let items = (0..4)
         .map(|_idx| item("function handler(ctx){ return { data: ctx.shared.token }; }"))
         .collect();
@@ -425,7 +376,7 @@ async fn before_output_is_shared_by_all_items() {
 /// array (no item ran) and no `after`.
 #[tokio::test]
 async fn before_throw_is_a_barrier() {
-    let app = state(None);
+    let app = state();
     let items = vec![item("function handler(){ return { data: 1 }; }")];
     let before = Some(phase("function handler(){ throw new Error('boom'); }"));
     let after = Some(phase("function handler(){ return { data: 'never' }; }"));
@@ -446,7 +397,7 @@ async fn before_throw_is_a_barrier() {
 /// throwing `after` keeps HTTP 200 with `results` intact and reports `summary_error`.
 #[tokio::test]
 async fn after_summary_and_failure() {
-    let app = state(None);
+    let app = state();
     let mk_items = || {
         vec![
             item("function handler(){ return { data: 1 }; }"),
@@ -481,29 +432,27 @@ async fn after_summary_and_failure() {
     );
 }
 
-/// 4.7a — Gates: `before` is subject to the same per-invocation quota an item is — a `0`-capacity
-/// plan denies it, aborting the batch as a barrier before any item runs.
+/// Gates: `before` passes the same per-invocation input-size validation an item does — an oversize
+/// `before` aborts the batch as a barrier before any item runs.
 #[tokio::test]
-async fn before_is_quota_gated() {
-    let mut plans = HashMap::new();
-    let _ = plans.insert("denied".to_owned(), PlanLimit { max_concurrent: 0 });
-    let app = state(Some(trusted_runtime_with_quota(TenantQuota::new(plans))));
-    let hdrs = headers(&[
-        ("x-workspace-id", "ws_a"),
-        ("x-tenant-scope", "acting"),
-        ("x-tenant-plan", "denied"),
-    ]);
+async fn before_is_size_gated() {
+    let mut app = state();
+    app.engine_cfg.max_script_size = 64;
     let items = vec![item("function handler(){ return { data: 1 }; }")];
-    let before = Some(phase("function handler(){ return { data: 1 }; }"));
-    let (status, body) = run_full(&app, hdrs, items, before, None, None).await;
+    let oversize = format!(
+        "function handler(){{ return {{ data: '{}' }}; }}",
+        "x".repeat(128)
+    );
+    let before = Some(phase(&oversize));
+    let (status, body) = run_full(&app, HeaderMap::new(), items, before, None, None).await;
     assert_ne!(
         status,
         StatusCode::OK,
-        "quota-denied before aborts the batch"
+        "an oversize before aborts the batch"
     );
     assert_eq!(
-        body["error"]["code"], "QUOTA_EXCEEDED",
-        "before debits quota like an item"
+        body["error"]["code"], "SCRIPT_TOO_LARGE",
+        "before is size-validated like an item"
     );
     assert!(
         body.get("results").is_none(),

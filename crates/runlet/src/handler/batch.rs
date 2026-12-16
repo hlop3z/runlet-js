@@ -17,13 +17,11 @@ use uuid::Uuid;
 
 use runlet_core::errors::{ErrorDebug, ErrorEnvelope};
 
-use crate::identity::TrustedIdentity;
-
 use super::{
     AppState, BatchItemCtx, Meta, RequestConfig, RespCfg, build_request_span, current_trace_id,
-    default_context, emit_denied, enforce_auth, header_partition, record_identity_attrs,
-    render_slots, request_error, resolve_identity, resolve_partition, run_after_phase,
-    run_batch_item, run_before_phase, system_error_response,
+    default_context, enforce_auth, header_partition, record_partition_attr, render_slots,
+    request_error, resolve_partition, run_after_phase, run_batch_item, run_before_phase,
+    system_error_response,
 };
 
 // ===== POST /batch — independent per-item fan-out over the single-execute machinery =====
@@ -156,7 +154,7 @@ pub(crate) struct ItemSuccessEnvelope<'a> {
 }
 
 /// `POST /batch` — execute a list of independent items, one rendered `{data, error, meta}` envelope
-/// each, order-preserving. Batch-level failures (auth, identity, malformed body, caps) use non-200;
+/// each, order-preserving. Batch-level failures (auth, malformed body, caps) use non-200;
 /// an admitted batch always returns `200` with per-item envelopes (design D4).
 pub(crate) async fn batch(
     State(state): State<AppState>,
@@ -167,7 +165,7 @@ pub(crate) async fn batch(
     run_batch(state, headers, payload).instrument(span).await
 }
 
-/// The `/batch` request pipeline: batch-level gates (auth → identity → parse → caps), then the
+/// The `/batch` request pipeline: batch-level gates (auth → parse → caps), then the
 /// optional three-phase lifecycle — **`before`** (barrier) → the bounded concurrent **items**
 /// fan-out (each reading the immutable shared context) → **`after`** (reduce to `summary`) — closed
 /// by order-preserving assembly with the D6 response-size cap.
@@ -181,28 +179,11 @@ pub(crate) async fn run_batch(
         return rejected;
     }
     let trace_id = current_trace_id();
-    // Trusted-identity ingress applies to the whole batch: every item shares this request's tenant.
-    let identity = match resolve_identity(&state, &headers, &trace_id).await {
-        Ok(identity) => identity,
-        Err(rejected) => {
-            state.metrics.record_rejection();
-            return *rejected;
-        }
-    };
-    record_identity_attrs(identity.as_ref());
 
     let req = match payload {
         Ok(Json(req)) => req,
         Err(rejection) => {
             state.metrics.record_rejection();
-            emit_denied(
-                &state,
-                identity.as_ref(),
-                &trace_id,
-                "MALFORMED_REQUEST",
-                None,
-            )
-            .await;
             return malformed_batch_response(&state, &rejection);
         }
     };
@@ -215,18 +196,18 @@ pub(crate) async fn run_batch(
 
     // Batch-level caps (D3), before any item is admitted or executed. The `before`/`after` lifecycle
     // phases do NOT count against `max_items` (RQ3) — only the fan-out width is capped here.
-    if let Err(rejected) = validate_batch(&state, &items, identity.as_ref(), &trace_id).await {
+    if let Err(rejected) = validate_batch(&state, &items, &trace_id) {
         state.metrics.record_rejection();
         return *rejected;
     }
 
-    // Shared fairness/partition key (request-level): the trusted tenant in trusted mode, else the
-    // caller-asserted header. Every item (and `before`/`after`) keys off this — a batch cannot split
-    // its fairness bucket.
-    let partition = resolve_partition(identity.as_ref(), header_partition(&headers));
+    // Shared fairness/partition key (request-level): the `X-Partition-Key` header, else the shared
+    // default. Every item (and `before`/`after`) keys off this — a batch cannot split its fairness
+    // bucket.
+    let partition = resolve_partition(header_partition(&headers), None);
+    record_partition_attr(partition.as_deref());
     let env = BatchEnv {
         state: &state,
-        identity: identity.as_ref(),
         partition: partition.as_deref(),
         trace_id: &trace_id,
         cfg: state.resp_cfg(),
@@ -282,8 +263,6 @@ pub(crate) async fn run_batch(
 pub(crate) struct BatchEnv<'a> {
     /// Shared application state.
     pub(crate) state: &'a AppState,
-    /// The request's trusted identity (shared across every phase), if any.
-    pub(crate) identity: Option<&'a TrustedIdentity>,
     /// The request's fairness/cache key (shared across every phase).
     pub(crate) partition: Option<&'a str>,
     /// The batch correlation id.
@@ -309,7 +288,6 @@ pub(crate) async fn fan_out_items(
     for (index, item) in items.into_iter().enumerate() {
         let task_state = env.state.clone();
         let task_gate = Arc::clone(&gate);
-        let task_identity = env.identity.cloned();
         let task_partition = env.partition.map(str::to_owned);
         let task_trace = env.trace_id.to_owned();
         let task_shared = shared_ctx.clone();
@@ -317,7 +295,6 @@ pub(crate) async fn fan_out_items(
             let rendered = run_batch_item(BatchItemCtx {
                 state: &task_state,
                 gate: task_gate,
-                identity: task_identity.as_ref(),
                 partition: task_partition.as_deref(),
                 trace_id: &task_trace,
                 item,
@@ -352,16 +329,13 @@ pub(crate) fn batch_ceiling(state: &AppState) -> usize {
 }
 
 /// Batch-level caps enforced before any admission (D3): non-empty, within `max_items`, and combined
-/// input bytes within `max_input_bytes`. Returns the ready `400` response on violation, emitting the
-/// denied audit at each gate.
-pub(crate) async fn validate_batch(
+/// input bytes within `max_input_bytes`. Returns the ready `400` response on violation.
+pub(crate) fn validate_batch(
     state: &AppState,
     items: &[BatchItem],
-    identity: Option<&TrustedIdentity>,
     trace_id: &str,
 ) -> Result<(), Box<AxumResponse>> {
     if items.is_empty() {
-        emit_denied(state, identity, trace_id, "EMPTY_BATCH", None).await;
         return Err(Box::new(batch_level_error(
             "EMPTY_BATCH",
             "batch must contain at least one item".to_owned(),
@@ -369,7 +343,6 @@ pub(crate) async fn validate_batch(
         )));
     }
     if items.len() > state.batch.max_items {
-        emit_denied(state, identity, trace_id, "BATCH_TOO_LARGE", None).await;
         return Err(Box::new(batch_level_error(
             "BATCH_TOO_LARGE",
             format!(
@@ -385,7 +358,6 @@ pub(crate) async fn validate_batch(
         .map(batch_item_input_bytes)
         .fold(0_usize, usize::saturating_add);
     if combined > state.batch.max_input_bytes {
-        emit_denied(state, identity, trace_id, "BATCH_INPUT_TOO_LARGE", None).await;
         return Err(Box::new(batch_level_error(
             "BATCH_INPUT_TOO_LARGE",
             format!(

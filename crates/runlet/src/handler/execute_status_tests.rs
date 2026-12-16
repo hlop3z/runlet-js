@@ -12,6 +12,7 @@ use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
 use runlet_core::config::EngineConfig;
+use runlet_core::engine::LogLevel;
 use runlet_core::host::{HostSettings, LogicHost};
 use runlet_core::metrics::Metrics;
 use runlet_core::modules::ModuleRegistry;
@@ -21,7 +22,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-/// A non-trusted (single-tenant, no broker) app state with a small warm pool.
+/// An app state with a small warm pool and no egress.
 fn state() -> AppState {
     let mut engine = EngineConfig::default();
     engine
@@ -48,10 +49,6 @@ fn state() -> AppState {
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: 8,
         access_token: None,
-        trusted: None,
-        events: None,
-        event_dropped: None,
-        log_event_dropped: None,
         batch: crate::config::BatchConfig::default(),
         timeout_retryable: true,
         retry_after_seconds: 7,
@@ -61,10 +58,16 @@ fn state() -> AppState {
 
 /// Drives `/execute` with an inline script and returns the raw response.
 async fn run(app: &AppState, script: &str) -> AxumResponse {
+    run_at(app, script, None).await
+}
+
+/// Drives `/execute` with an inline script and an optional per-request `log_level` override.
+async fn run_at(app: &AppState, script: &str, log_level: Option<LogLevel>) -> AxumResponse {
     let req = ExecRequest {
         script: Some(script.to_owned()),
         key: None,
         partition: None,
+        log_level,
         context: default_context(),
         config: RequestConfig::default(),
     };
@@ -215,4 +218,65 @@ async fn no_emit_omits_effects_key() {
         body.get("effects").is_none(),
         "no effects key when nothing was emitted"
     );
+}
+
+// ===== diagnostic logs channel: ungated, response-only =====
+
+/// A handler that logs surfaces a top-level `logs` list on a `200` — no header or flag needed.
+#[tokio::test]
+async fn logs_surface_when_handler_logs() {
+    let app = state();
+    let script = "function handler(){ log.info('hello {n}', { n: 1 }); return { data: 1 }; }";
+    let (status, _retry, body) = parts(run(&app, script).await).await;
+    assert_eq!(status, StatusCode::OK);
+    let logs = body["logs"].as_array().expect("logs array present");
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0]["message"], "hello 1");
+}
+
+/// A handler that logs and then throws still surfaces the entries logged before the failure.
+#[tokio::test]
+async fn logs_survive_handler_failure() {
+    let app = state();
+    let script = "function handler(){ log.warn('before'); throw new Error('boom'); }";
+    let (status, _retry, body) = parts(run(&app, script).await).await;
+    assert!(!status.is_success(), "a throw is never 2xx");
+    let logs = body["logs"].as_array().expect("partial trail present");
+    assert_eq!(logs[0]["message"], "before");
+}
+
+/// A handler that never logs gets no `logs` field at all (byte-compatible response).
+#[tokio::test]
+async fn no_logs_field_when_nothing_logged() {
+    let app = state();
+    let (_status, _retry, body) =
+        parts(run(&app, "function handler(){ return { data: 1 }; }").await).await;
+    assert!(body.get("logs").is_none(), "absent, not empty: {body}");
+}
+
+/// The per-request `log_level` lowers the floor for that request only.
+#[tokio::test]
+async fn log_level_override_is_per_request() {
+    let app = state();
+    let script = "function handler(){ log.debug('dbg'); return { data: 1 }; }";
+    let (_status, _retry, lowered) = parts(run_at(&app, script, Some(LogLevel::Debug)).await).await;
+    assert_eq!(
+        lowered["logs"][0]["message"], "dbg",
+        "debug recorded under override"
+    );
+    let (_status, _retry, default_floor) = parts(run(&app, script).await).await;
+    assert!(
+        default_floor.get("logs").is_none(),
+        "the next request without the override keeps the configured floor"
+    );
+}
+
+/// An unknown `log_level` name fails body extraction (the axum `Json` extractor's serde path),
+/// which `/execute` answers as `400 MALFORMED_REQUEST` before any execution.
+#[test]
+fn invalid_log_level_fails_extraction() {
+    let body = r#"{"script":"function handler(){ return { data: 1 }; }","log_level":"loud"}"#;
+    assert!(serde_json::from_str::<ExecRequest>(body).is_err());
+    let ok = r#"{"script":"function handler(){ return { data: 1 }; }","log_level":"trace"}"#;
+    assert!(serde_json::from_str::<ExecRequest>(ok).is_ok());
 }

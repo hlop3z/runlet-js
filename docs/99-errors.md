@@ -166,7 +166,6 @@ Want to handle specific cases? Switch on `code`. Here's every code, by tool.
 | `MALFORMED_RESPONSE`   | no    | developer | Returned something that isn't a `json(...)` answer (422).                                      |
 | `OVERLOADED`           | yes   | operator  | Server at capacity (bulkhead full) — back off, retry (503 + `Retry-After`, never 429).         |
 | `PARTITION_OVERLOADED` | yes   | caller    | This partition key hit its concurrency share (per-partition fairness) — retry (503, never 429). |
-| `QUOTA_EXCEEDED`       | yes   | caller    | Tenant over its plan's in-flight cap — retry as executions free up (503, never 429).           |
 | `INTERNAL`             | yes   | operator  | The robot's own fault (rare) — a 500 with `Retry-After`.                                        |
 
 ### Your script (`type: "script"`)
