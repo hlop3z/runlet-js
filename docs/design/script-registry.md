@@ -25,8 +25,8 @@ envelope.
 - The engine boundary is clean: `engine::run` takes `script: &str` (`src/engine.rs`) and
   does not care where the bytes came from. A resolved script is indistinguishable from an
   inline one.
-- jsbox is stateless, and the design keeps it that way. Script registration does not turn
-  jsbox into a stateful service.
+- runlet is stateless, and the design keeps it that way. Script registration does not turn
+  runlet into a stateful service.
 - A script key provides an identity hook for adjacent features: per-script metrics
   aggregation, versioning and audit, bytecode caching, and config bound to a script.
 
@@ -56,7 +56,7 @@ Because the key maps to a relative path resolved against an in-memory map popula
 startup, there is no filesystem traversal at request time and no path-injection surface: a
 key that was not loaded simply does not exist.
 
-This form preserves the core properties. jsbox stays stateless, so N replicas are trivially
+This form preserves the core properties. runlet stays stateless, so N replicas are trivially
 consistent — they all load the same files. Config remains per-request, a fresh `Context` is
 created per request, and both source forms execute through the identical engine path.
 Existing callers that send `script` are unaffected.
@@ -78,9 +78,9 @@ when a concrete consumer requires them.
 
 | Evolution                                            | What it adds                                        | Why out of scope today                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Admin write API (`PUT /scripts/{key}`)               | Runtime registration                                | Breaks multi-replica consistency with an in-memory store and forces an authn/authz story jsbox does not have. It belongs only on top of a durable store.                                                                                                                                                          |
+| Admin write API (`PUT /scripts/{key}`)               | Runtime registration                                | Breaks multi-replica consistency with an in-memory store and forces an authn/authz story runlet does not have. It belongs only on top of a durable store.                                                                                                                                                          |
 | External store (Postgres/Redis) + read-through cache | Durable runtime registration                        | Adds a hard infra dependency and cache-invalidation machinery. Plugs into the same `resolve(key) -> Arc<str>` seam.                                                                                                                                                                                               |
-| Per-key bytecode cache                               | Skip QuickJS parse per request                      | The saving is parse time only (tens of µs for KB-scale scripts, small next to capability I/O), and the rquickjs bytecode path is module-oriented while jsbox evals classic scripts. The seam exists once keys exist. Inline scripts are **never** cached by content hash (an unbounded, caller-influenced cache). |
+| Per-key bytecode cache                               | Skip QuickJS parse per request                      | The saving is parse time only (tens of µs for KB-scale scripts, small next to capability I/O), and the rquickjs bytecode path is module-oriented while runlet evals classic scripts. The seam exists once keys exist. Inline scripts are **never** cached by content hash (an unbounded, caller-influenced cache). |
 | Config bound to a key                                | Registered script carries its own capability config | Drags in secret storage. Config stays per-request in both modes.                                                                                                                                                                                                                                                  |
 
 When scripts change only at deploy time, by the operator, the read-only file registry is

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integration tests for jsbox."""
+"""Integration tests for runlet."""
 
 import json
 import os
@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-BASE_URL = os.environ.get("JSBOX_URL", "http://127.0.0.1:3000")
+BASE_URL = os.environ.get("RUNLET_URL", "http://127.0.0.1:3000")
 
 # Local httpbin clone (`httpbin` service in docker-compose) â€” the HTTP `api` tests run
 # against it so the suite never depends on httpbin.org uptime. go-httpbin echoes
@@ -125,7 +125,7 @@ def _post_full(body: dict, headers: dict | None = None):
 
 
 def _parse_response(status: int, raw: bytes) -> dict:
-    """Parse a server response. A well-formed jsbox response is the JSON envelope; a
+    """Parse a server response. A well-formed runlet response is the JSON envelope; a
     non-JSON body (e.g. axum's plain-text deserialize rejection) is surfaced as a
     sentinel so tests can assert on the contract gap instead of crashing."""
     try:
@@ -1122,7 +1122,7 @@ def main():
 
     # The boot-guard test spins up its own dedicated box on a loopback port, so it runs only when
     # this harness owns the local build/run (skipped when pointed at an already-running / remote
-    # server via JSBOX_URL).
+    # server via RUNLET_URL).
     if procs:
         test_removed_config_refused(t)
     else:

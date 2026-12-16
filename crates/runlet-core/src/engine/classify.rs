@@ -138,7 +138,7 @@ fn is_es_module(script: &str) -> bool {
 }
 
 /// Evaluates the user source as an ES module, settling synchronously: `Promise::finish`
-/// pumps the job queue to completion, and since every jsbox capability is sync FFI a module
+/// pumps the job queue to completion, and since every runlet capability is sync FFI a module
 /// never truly suspends. Imports resolve through the per-runtime registry loader. On failure
 /// the pending exception is classified into a [`EngineError`] (`MODULE_NOT_FOUND` for an
 /// unresolved `import`, else a syntax/top-level error).

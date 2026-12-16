@@ -98,7 +98,7 @@ mod tests {
 
     /// Creates a unique temp fixture dir with nested scripts and one non-JS file.
     fn fixture_dir(tag: &str) -> Result<PathBuf, Box<dyn Error + Send + Sync>> {
-        let dir = env::temp_dir().join(format!("jsbox-registry-test-{tag}"));
+        let dir = env::temp_dir().join(format!("runlet-registry-test-{tag}"));
         let nested = dir.join("acme").join("billing");
         fs::create_dir_all(&nested)?;
         fs::write(

@@ -1,6 +1,6 @@
 # Container Setup
 
-This guide shows how to run **jsbox** using Docker Compose.
+This guide shows how to run **runlet** using Docker Compose.
 
 ---
 
@@ -89,7 +89,7 @@ function handler(ctx) {
 
 Open the file in VS Code (or any TypeScript-aware editor) and `$std.`, `$`,
 `ctx.`, etc. autocomplete; mistakes are flagged inline. Nothing is compiled —
-jsbox runs your `.js` as-is in QuickJS; `tsconfig.json` is editor-only
+runlet runs your `.js` as-is in QuickJS; `tsconfig.json` is editor-only
 (`noEmit`). Keep one handler script per file at the top level (each declares a
 global `handler`). The `tests/` examples are excluded for that reason.
 

@@ -159,7 +159,7 @@ mod tests {
 
     /// Creates a unique temp fixture dir with a `.mjs` and a nested `.js` module.
     fn fixture_dir(tag: &str) -> Result<PathBuf, Box<dyn Error + Send + Sync>> {
-        let dir = env::temp_dir().join(format!("jsbox-modules-test-{tag}"));
+        let dir = env::temp_dir().join(format!("runlet-modules-test-{tag}"));
         let nested = dir.join("acme");
         fs::create_dir_all(&nested)?;
         fs::write(dir.join("util.mjs"), "export const x = 1;")?;

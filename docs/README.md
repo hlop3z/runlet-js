@@ -1,8 +1,8 @@
-# jsbox — Friendly Guide 📦
+# runlet — Friendly Guide 📦
 
-Welcome! This is the easy guide to using **jsbox**. No scary words. Promise.
+Welcome! This is the easy guide to using **runlet**. No scary words. Promise.
 
-## What is jsbox? (the 10-second version)
+## What is runlet? (the 10-second version)
 
 Imagine a little **robot in a box** 🤖. You hand the robot:
 

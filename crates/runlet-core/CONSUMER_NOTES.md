@@ -2,7 +2,7 @@
 
 > Notes from an external consumer of `runlet-core` (the **reactive-database-pg** project, which
 > embeds the host as its T1/T2 logic plane with `default-features = false`). These are gaps and
-> rough edges hit while integrating the `LogicHost` port — recorded here so jsbox knows what's
+> rough edges hit while integrating the `LogicHost` port — recorded here so runlet knows what's
 > missing. Each item says **what's there today**, **why it's a gap**, and a **proposed shape**.
 > Nothing here is urgent for the `runlet` binary's own behavior; they're API/lifecycle ergonomics.
 >
@@ -82,15 +82,17 @@ concrete type.)
 with the current struct as the impl (rename the struct, e.g. `QuickJsHost`, if needed). Additive,
 low-risk; the binary keeps using the concrete impl.
 
-## 4. Constructor async-context requirement is a runtime footgun  — *priority: low (docs)*
+## 4. Constructor async-context requirement is a runtime footgun  — *✅ MOOT (drop-egress-broker)*
 
-**Today:** `LogicHost::new` takes a `Handle` explicitly (good — the requirement is type-visible). But in
+> **Resolved by removal:** `LogicHost::new(pool, registry, settings)` no longer takes a tokio `Handle`,
+> and `runlet-core` captures none (`Handle::current` appears nowhere in the crate). The handle existed
+> for the broker egress, which was dropped. A composed `Egress` backend that needs a runtime carries
+> its own handle (see the `host.rs` module docs).
+
+**Was:** `LogicHost::new` takes a `Handle` explicitly (good — the requirement is type-visible). But in
 practice the host must be **built/warmed from within a tokio runtime context** so the captured `Handle`
 is valid when `run` is later driven from `spawn_blocking` threads; otherwise first use can panic on
 `Handle::current()` at the call site that obtains the handle.
-
-**Proposed:** a doc line on `new` (and any pooled-construction helper) stating "construct on a tokio
-runtime thread / warm before off-runtime use." Pure documentation — no code change.
 
 ## 5. Pool / liveness introspection  — *✅ ADDRESSED 2026-06-23 (with item #1)*
 

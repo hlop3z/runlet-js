@@ -30,10 +30,10 @@ Real-world scenarios where a sandboxed JS execution engine fits.
 
 ## API Gateway & Middleware
 
-jsbox covers the **programmable logic layer** of a gateway. Pair it with nginx/Caddy for TLS and raw proxying:
+runlet covers the **programmable logic layer** of a gateway. Pair it with nginx/Caddy for TLS and raw proxying:
 
 ```
-Client -> Nginx -> jsbox /execute -> upstream APIs
+Client -> Nginx -> runlet /execute -> upstream APIs
                       |
                       +-> db (auth, rate limits, config)
 ```
@@ -47,7 +47,7 @@ Client -> Nginx -> jsbox /execute -> upstream APIs
 - **API mocking** — Create mock endpoints for frontend dev or partner integration testing in seconds.
 - **API versioning** — Script translates between API versions: v1 callers get responses reshaped from the v2 upstream.
 - **Circuit breaking** — Track upstream error rates in DB; script returns a cached fallback when an upstream is degraded.
-- **Multi-tenant gateway** — Each tenant gets their own gateway logic via per-request `config`. One jsbox instance, N tenants, zero leakage.
+- **Multi-tenant gateway** — Each tenant gets their own gateway logic via per-request `config`. One runlet instance, N tenants, zero leakage.
 
 ## AI & LLM Agent Integration
 

@@ -111,7 +111,7 @@ These are plain, readable values — fine to return in your answer.
 
 This is the special one. A **secret** (like an API key) is something your script needs to
 **use** but should never be able to **leak** — not even by accident, and not even on
-purpose. jsbox is built to run scripts from lots of different people, so this rule is
+purpose. runlet is built to run scripts from lots of different people, so this rule is
 strict.
 
 The operator provides secrets with `config.sys.secrets`:
