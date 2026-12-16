@@ -50,17 +50,18 @@ process-wide counters and live gauges. All emitted series use the `runlet_` name
 
 The system SHALL emit an OpenTelemetry span for every `/execute` request, exported to a
 collector over OTLP via a batching processor that never blocks the request path (bounded
-buffer; spans are dropped, not awaited, under backpressure). In trusted-header mode the span
-SHALL carry the trusted tenant id, user id, and plan as span **attributes** (never as metric
-labels). Sampling SHALL be parent-based: when a valid W3C `traceparent` is present the box
-continues that trace and honors its sampling decision; otherwise the box starts its own root
-span and applies its configured sample ratio. Tracing SHALL be configurable (endpoint, sample
-ratio, on/off); when disabled or unconfigured, request handling is unaffected.
+buffer; spans are dropped, not awaited, under backpressure). The span SHALL carry the request
+outcome and MAY carry the resolved partition key as an attribute; it SHALL NOT carry caller
+identity (tenant, user, plan), which belongs on the gateway's own spans in the same trace.
+Sampling SHALL be parent-based: when a valid W3C `traceparent` is present the box continues that
+trace and honors its sampling decision; otherwise the box starts its own root span and applies its
+configured sample ratio. Tracing SHALL be configurable (endpoint, sample ratio, on/off); when
+disabled or unconfigured, request handling is unaffected.
 
-#### Scenario: Span emitted per execution with identity attributes
+#### Scenario: Span emitted per execution
 
-- **WHEN** a trusted-mode `/execute` request completes
-- **THEN** a span is exported carrying the tenant id, user id, and plan as attributes, and the request outcome
+- **WHEN** an `/execute` request completes
+- **THEN** a span is exported carrying the request outcome and no tenant, user, or plan attribute
 
 #### Scenario: Continues the edge trace when traceparent is present
 
@@ -79,11 +80,11 @@ ratio, on/off); when disabled or unconfigured, request handling is unaffected.
 
 ### Requirement: Structured logging
 
-The system SHALL emit server-side logs as structured JSON to stdout (one object per event),
-each including the active `trace_id` and `span_id` when a span is in scope, so logs correlate
-with traces and the response `meta.trace_id`. Log emission SHALL NOT depend on the collector
-being reachable (stdout is the durable path). Trusted identity MUST NOT be logged beyond the
-non-sensitive tenant/user ids already carried for attribution; secrets and edge credentials are
+The system SHALL emit server-side operational logs as structured JSON to stdout (one object per
+event), each including the active `trace_id` and `span_id` when a span is in scope, so logs
+correlate with traces and the response `meta.trace_id`. Log emission SHALL NOT depend on the
+collector being reachable (stdout is the durable path). Script diagnostic entries (`log.*`) are
+returned in the response, not written to this stream. Secrets and edge credentials SHALL be
 redacted.
 
 #### Scenario: Structured JSON with trace correlation
@@ -95,6 +96,11 @@ redacted.
 
 - **WHEN** the OTLP collector is unreachable
 - **THEN** structured logs are still written to stdout
+
+#### Scenario: The bearer token is never logged
+
+- **WHEN** a request carrying `Authorization: Bearer <token>` is logged server-side
+- **THEN** the token value does not appear in any log line
 
 ### Requirement: Correlation id on every response
 

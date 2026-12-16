@@ -6,9 +6,9 @@ The sandbox has no `console`, so a script author cannot see intermediate values 
 leaves no trace of *why* it behaved as it did. This capability defines the `log.*` diagnostic
 channel: structured, leveled entries (message template + named properties + rendered message +
 sequence number) with bound context, a cheap level floor, per-execution bounds, and a
-determinism-exclusion rule. It is developer-facing, lossy, and routed to sinks by **platform
-policy** the script never sees — an always-on isolated per-tenant stream plus a gateway-gated
-response mirror. Rationale: `docs/design/diagnostic-logging.md`.
+determinism-exclusion rule. It is developer-facing and lossy; the
+captured entries are returned to the caller (the gateway), which decides where they go — the script
+never chooses a sink. Rationale: `docs/design/diagnostic-logging.md`.
 
 ## Requirements
 
@@ -34,9 +34,11 @@ log entry.
 
 ### Requirement: A level floor filters below-threshold calls cheaply
 
-The system SHALL apply a configured minimum level, ordered `trace < debug < info < warn < error`. A
-call below the floor SHALL be discarded without recording an entry and without evaluating or
-serializing its properties, so a suppressed call is inexpensive.
+The system SHALL apply a minimum level, ordered `trace < debug < info < warn < error`. The floor
+SHALL be the operator-configured level unless the request supplies a valid optional `log_level`
+override, which SHALL apply to that request only. A call below the floor SHALL be discarded without
+recording an entry and without evaluating or serializing its properties, so a suppressed call is
+inexpensive.
 
 #### Scenario: A below-floor call records nothing
 
@@ -47,6 +49,16 @@ serializing its properties, so a suppressed call is inexpensive.
 
 - **WHEN** the floor is `info` and a handler calls `log.warn("careful")`
 - **THEN** an entry is recorded at level `warn`
+
+#### Scenario: A per-request override lowers the floor for that request only
+
+- **WHEN** the configured floor is `info` and a request sets `log_level: "debug"` and its handler calls `log.debug("x")`
+- **THEN** that request records the entry, and a later request without the override records no `debug` entries
+
+#### Scenario: An invalid override is rejected before execution
+
+- **WHEN** a request sets `log_level` to a value that is not a level name
+- **THEN** the request is rejected as invalid input and the handler does not run
 
 ### Requirement: Bound context
 
@@ -97,35 +109,3 @@ non-deterministic profile.
 
 - **WHEN** a handler under the full (non-deterministic) profile logs during execution
 - **THEN** each entry MAY carry a relative timing offset in addition to its sequence number
-
-### Requirement: Always-on delivery to an isolated, lossy tenant stream
-
-Captured logs SHALL be delivered to a per-tenant diagnostic stream, attributed to the trusted tenant
-and correlated by trace id, independently of the `/execute` response. Delivery SHALL be non-blocking
-and lossy — dropped under backpressure with a drop signal exposed — and SHALL travel a delivery path
-isolated from the billing and audit event streams, so that log volume can never cause a billing or
-audit event to be dropped.
-
-#### Scenario: An executed request streams its logs to the tenant
-
-- **WHEN** a trusted-mode request runs a handler that logs
-- **THEN** the captured entries are delivered to the tenant's diagnostic stream keyed by the trusted
-  tenant id and the request's trace id
-
-#### Scenario: Log backpressure never drops billing or audit events
-
-- **WHEN** a handler emits enough logs to saturate the diagnostic delivery path
-- **THEN** diagnostic entries are dropped (and the drop signal advances) while the request's billing
-  and audit events are still delivered
-
-### Requirement: Sink selection is platform policy, never script- or caller-controlled
-
-Which sinks receive a log entry SHALL be determined by platform/gateway policy, not by the executing
-script and not by an untrusted caller. The `log` API SHALL be identical regardless of how entries are
-routed.
-
-#### Scenario: The script cannot choose or force a sink
-
-- **WHEN** a handler logs
-- **THEN** the entry is routed by policy only; the script has no means to select a sink or force
-  response inclusion
