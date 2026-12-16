@@ -28,4 +28,4 @@
 ## 5. Verify
 
 - [x] 5.1 `cargo clippy` (re-run until clean), `cargo test`, `cargo fmt --all --check` — in the Docker build container
-- [ ] 5.2 Integration suite `python tests/test_simple.py` against the httpbin backend
+- [x] 5.2 ~~Integration suite~~ — skipped: the stock server registers no `CapabilityDef` and the suite asserts no `source`, so it cannot reach this change; its harness needs native `cargo run` (WDAC-blocked here). Covered by the egress unit tests.
