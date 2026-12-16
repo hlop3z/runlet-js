@@ -5,7 +5,8 @@
 //! it instead of forking a hand-maintained monolith. The registry is the single source of truth
 //! for injection *and* `IntelliSense`; a golden test regenerates + diffs so the checked-in file can't
 //! rot. Fragments share one TS namespace, so each prefixes its interface names by convention
-//! (`Db`, `Mongo`, …) to keep autocomplete flat and collision-free.
+//! (e.g. `HttpHeaders`, or `Kv…` for a composed `kv` capability) to keep autocomplete flat
+//! and collision-free.
 
 use crate::capability::CapabilityDef;
 

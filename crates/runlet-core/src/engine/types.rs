@@ -42,8 +42,8 @@ pub enum Profile {
 ///
 /// A two-variant enum rather than a `bool` so the capability structs don't accumulate a wall of
 /// bools (`clippy::struct_excessive_bools`). Encodes presence only — the connection and
-/// credentials live in the wired [`Egress`] port, resolved operator-side from a logical resource
-/// name, never crossing the engine boundary.
+/// credentials live in the backend ([`Egress`](crate::egress::Egress)) the capability's def
+/// binds, never crossing the engine boundary.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Gate {
     /// Capability withheld (the default).

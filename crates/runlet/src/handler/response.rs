@@ -296,8 +296,8 @@ pub(crate) fn projected_error_response_with_effects(
 }
 
 /// Attaches (replacing any existing) the `Retry-After` header as a delay in seconds. Seeded from
-/// the configured default — the box's circuit breakers live in the broker, so there is no local
-/// cool-down to read; the status already says "retry", the header only bounds the backoff.
+/// the configured default — the box runs no circuit breaker, so there is no cool-down to read;
+/// the status already says "retry", the header only bounds the backoff.
 pub(crate) fn add_retry_after(response: &mut AxumResponse, seconds: u32) {
     if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
         let _prev = response.headers_mut().insert(RETRY_AFTER, value);

@@ -14,7 +14,7 @@ are therefore:
 
 | Tier | Layer                                 | What it guarantees                                                        |
 | ---- | ------------------------------------- | ------------------------------------------------------------------------- |
-| 1    | **Bulkhead (bounded concurrency)**    | A slow downstream can't consume all threads; excess load fast-fails 429  |
+| 1    | **Bulkhead (bounded concurrency)**    | A slow downstream can't consume all threads; excess load fast-fails 503  |
 | 2    | **Wall-clock deadline**               | An execution — and every outbound call inside it — is bounded            |
 | 5    | **Per-partition fairness**            | One key can't monopolize a pod (per-pod cap; global fairness is the gateway's job) |
 
@@ -48,7 +48,7 @@ SLO killer, and it is independent of the timeout question — hence Tier 1.
 `engine.max_concurrent_executions` bounds in-flight executions via a `tokio::sync::Semaphore`
 held across the `spawn_blocking` span (`0` = auto = `pool_size × 16`, auto-enabled because
 unbounded concurrency is a latent bug with no upside). Acquisition is **fast-fail**: when
-saturated, `/execute` returns `429 OVERLOADED` (runtime, retryable, owner operator)
+saturated, `/execute` returns `503 OVERLOADED` (runtime, retryable, owner operator)
 immediately rather than queueing — moving the latency problem into a queue only defers the
 SLO breach. Fast-fail plus client backoff beats unbounded buffering. Cheap validation errors
 (malformed body, oversize, unknown key) return _before_ taking a permit, so a flood of bad
@@ -78,7 +78,7 @@ A/B harness measured a good tenant being rejected alongside a noisy one (the vic
 succeeded on zero requests). Tier 5 adds a per-key concurrency cap underneath the global one.
 A request carries a **partition key** (`X-Partition-Key` header, or a `partition` body field
 — header wins; both caller-set, never script-set), and a key over its share fast-fails
-`429 PARTITION_OVERLOADED` _even when global capacity remains_. The key is whatever the
+`503 PARTITION_OVERLOADED` _even when global capacity remains_. The key is whatever the
 operator/gateway chooses to isolate on — a tenant, an API key, a route. Keys hash into a
 fixed array of semaphores (`PartitionLimiter`), so memory is constant and there is no per-key
 lifecycle; a single pod never holds more than the bulkhead's worth of _concurrent_ keys, so
@@ -145,7 +145,7 @@ The model is measured, not trusted on reasoning alone. A since-retired stress ha
 the server lifecycle itself (one variant at a time, so config is the only variable), flooded
 `/execute` with concurrent slow requests, and interleaved a "victim" — a well-behaved
 partition's normal fast requests — to measure noisy-neighbor impact. Under overload the
-bulkhead build shed the excess as instant 429s and held p99 ~40 ms while the baseline queued
+bulkhead build shed the excess as instant rejections (429 at the time; now 503) and held p99 ~40 ms while the baseline queued
 into saturation and climbed to multi-second tails; and the same harness exposed that a
 _global_-only bulkhead rejects the good partition alongside the flood (0 succeeded, 28 shed) —
 bounding the victim's latency but not letting it through. That gap is the concrete motivation

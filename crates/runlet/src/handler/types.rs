@@ -28,12 +28,12 @@ pub(crate) struct AppState {
     /// Include `error.debug` (stack traces + raw causes) in responses.
     pub(crate) error_debug: bool,
     /// Bulkhead bounding concurrent executions: a permit is held across the blocking
-    /// execution span, and acquisition fast-fails (`429 OVERLOADED`) when saturated so a
-    /// slow downstream can't exhaust blocking threads / DB connections.
+    /// execution span, and acquisition fast-fails (`503 OVERLOADED`) when saturated so a
+    /// slow downstream can't exhaust blocking threads / downstream connections.
     pub(crate) limiter: Arc<Semaphore>,
     /// Per-partition fairness (Tier 5): caps concurrency per `X-Partition-Key`. `None` when
     /// disabled. Acquired *before* the global bulkhead so a noisy partition fast-fails on its
-    /// own share (`429 PARTITION_OVERLOADED`) while global capacity stays free for others.
+    /// own share (`503 PARTITION_OVERLOADED`) while global capacity stays free for others.
     pub(crate) partition_limiter: Option<PartitionLimiter>,
     /// Process-wide observability counters, exposed at `GET /metrics`.
     pub(crate) metrics: Arc<Metrics>,

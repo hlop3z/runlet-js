@@ -2,9 +2,9 @@
 //!
 //! A capability is a first-class value ([`CapabilityDef`]): a name, its JS wrapper source, an
 //! editor `.d.ts` fragment, a mandatory [`Trust`] declaration, and an optional locally-bound
-//! egress backend. A [`LogicHost`](crate::host::LogicHost) is composed from a set of defs plus
-//! an optional fallback egress; the mux ([`CapabilityRegistry::dispatch`]) routes each capability
-//! call to the backend bound for its name (or a fallback) and enforces the sandbox invariants
+//! egress backend. A [`LogicHost`](crate::host::LogicHost) is composed from a set of defs, each
+//! with a mandatory backend; the mux ([`CapabilityRegistry::dispatch`]) routes each capability
+//! call to the backend bound for its name (no fallback) and enforces the sandbox invariants
 //! centrally: the SSRF guard for [`Trust::ScriptControlled`] targets, and **fail-closed** denial
 //! (D9) when its own enforcement cannot be evaluated (a policy hook errors or panics).
 //!
@@ -109,9 +109,9 @@ pub enum Trust {
 /// One composable capability: a name, its JS wrapper, its editor type fragment, a trust
 /// declaration, and an optional locally-bound backend.
 ///
-/// Register defs on [`LogicHost::builder`](crate::host::LogicHost::builder). A def with a bound
-/// backend serves its own calls in-process; a def without one routes to the request/registry
-/// fallback egress (e.g. a broker).
+/// Register defs on [`LogicHost::builder`](crate::host::LogicHost::builder). Every def must bind
+/// an in-process backend ([`CapabilityDef::with_backend`]); a def without one fails host
+/// construction, because there is no fallback egress.
 #[derive(Clone)]
 pub struct CapabilityDef {
     /// Unique capability name — the JS global, the mux routing key, and the metric key.

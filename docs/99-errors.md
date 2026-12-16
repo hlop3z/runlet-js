@@ -92,7 +92,7 @@ of `retryable`; `owner` only picks *which* code inside the class.
 | **200** | success — and **only** success (`error` is `null`). An answer with an `error` is never `200`.                  |
 | **400** | your request was bad (`request` type: `MALFORMED_REQUEST`, `SCRIPT_XOR_KEY`)                                   |
 | **404** | the `key` you asked for isn't registered (`SCRIPT_NOT_FOUND`)                                                  |
-| **409** | operator misconfig a retry can't fix (`AUTH_REQUEST`, `RESOURCE_KIND_MISMATCH`)                                |
+| **409** | operator misconfig a retry can't fix (`IO_ENFORCEMENT_FAILED`, a capability's own non-retryable error)         |
 | **413** | your script or context is over the size limit (`SCRIPT_TOO_LARGE` / `CONTEXT_TOO_LARGE`)                       |
 | **422** | can't process it and a retry won't help (typo, no `handler`, memory/op cap, a thrown script error, your park)  |
 | **500** | the robot itself broke (`INTERNAL`, rare!) — retry after the `Retry-After`                                     |

@@ -9,8 +9,8 @@
 //!
 //! `run` is synchronous and must be called from a blocking context — `QuickJS` is
 //! single-threaded and must not run on a runtime worker. The host drives no I/O itself; any
-//! async capability work happens in the consumer's wired [`Egress`] (e.g. a broker),
-//! which carries its own runtime handle.
+//! async capability work happens in the backend each composed capability binds
+//! (an [`Egress`](crate::egress::Egress) implementation), which carries its own runtime handle.
 
 use core::fmt;
 use std::sync::Arc;
@@ -235,9 +235,9 @@ pub struct Outcome {
 
 /// In-engine capability metrics drained from one execution (`http`).
 ///
-/// The driver-backed capabilities run in the wired
-/// [`Egress`] adapter, not the engine, so their metrics are drained by the consumer straight from
-/// that adapter — they don't ride here.
+/// Composed capabilities run in the backend their def binds (an
+/// [`Egress`](crate::egress::Egress) implementation), not the engine, so the consumer drains
+/// their metrics straight from that backend; they don't ride here.
 #[derive(Debug, Default)]
 // With no in-engine capability the struct is empty, so it can (and per the lint must) be
 // `Copy`; with `http` it holds a `Vec` and cannot.

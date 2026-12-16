@@ -16,7 +16,7 @@ excess load rather than queueing.
 #### Scenario: Shed on saturation
 
 - **WHEN** the bulkhead is saturated and another request arrives
-- **THEN** it fast-fails with HTTP 429 and error code `OVERLOADED` (retryable, owner operator)
+- **THEN** it fast-fails with HTTP 503 (+ `Retry-After`) and error code `OVERLOADED` (retryable, owner operator)
 
 #### Scenario: Cheap rejections do not consume a permit
 
@@ -34,7 +34,7 @@ identity; the gateway in front of it is responsible for setting a key per tenant
 #### Scenario: Noisy partition sheds on its own share
 
 - **WHEN** `max_concurrent_per_partition` is set and one partition exceeds its share
-- **THEN** that partition's excess fast-fails HTTP 429 `PARTITION_OVERLOADED` (retryable, owner caller) while other partitions are unaffected
+- **THEN** that partition's excess fast-fails HTTP 503 (+ `Retry-After`) `PARTITION_OVERLOADED` (retryable, owner caller) while other partitions are unaffected
 
 #### Scenario: Partition key source and echo
 

@@ -166,9 +166,9 @@ pub struct Metrics {
     internal_error: AtomicU64,
     /// Requests rejected before execution (bad body, key/script violation, oversized input).
     rejections: AtomicU64,
-    /// Requests shed by the global bulkhead (`429 OVERLOADED`).
+    /// Requests shed by the global bulkhead (`503 OVERLOADED`).
     overload_global: AtomicU64,
-    /// Requests shed by a partition's fairness cap (`429 PARTITION_OVERLOADED`).
+    /// Requests shed by a partition's fairness cap (`503 PARTITION_OVERLOADED`).
     overload_partition: AtomicU64,
     /// Wall-clock latency of executions that actually ran (excludes shed/rejected requests).
     exec_latency: LatencyHistogram,

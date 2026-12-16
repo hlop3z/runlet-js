@@ -91,13 +91,13 @@ pub struct EngineConfig {
     #[serde(deserialize_with = "deserialize_byte_size")]
     pub max_output_size: usize,
     /// Bulkhead: max concurrent executions in flight. `0` = auto
-    /// (`pool_size × AUTO_CONCURRENCY_FACTOR`). Excess load fast-fails `429 OVERLOADED`
-    /// rather than exhausting blocking threads / DB connections under a slow downstream
+    /// (`pool_size × AUTO_CONCURRENCY_FACTOR`). Excess load fast-fails `503 OVERLOADED`
+    /// rather than exhausting blocking threads / downstream connections under a slow downstream
     /// (see `docs/design/resilience.md`). Tune to the downstream connection budget.
     pub max_concurrent_executions: usize,
     /// Per-partition fairness (Tier 5): max concurrent executions per partition key
     /// (`X-Partition-Key` header / `partition` field). `0` = off. A key over its share
-    /// fast-fails `429 PARTITION_OVERLOADED` even when global capacity remains, so one
+    /// fast-fails `503 PARTITION_OVERLOADED` even when global capacity remains, so one
     /// noisy key can't monopolize this pod. Per-pod backstop, not a global guarantee
     /// (the gateway owns global per-partition fairness — see `docs/design/resilience.md`).
     pub max_concurrent_per_partition: usize,
@@ -137,7 +137,7 @@ pub struct EngineConfig {
 /// # Concurrency / resource budget
 /// - `pool_size`: number of concurrent execution workers (0 = auto: CPU cores)
 /// - `max_concurrent_executions`: admission bulkhead — excess load fast-fails
-///   `429 OVERLOADED` before it can exhaust blocking threads / downstream connections
+///   `503 OVERLOADED` before it can exhaust blocking threads / downstream connections
 ///
 /// These are **not** throughput dials: the auto defaults (`pool_size` = cores,
 /// bulkhead = `pool_size × AUTO_CONCURRENCY_FACTOR`) already saturate a compute-bound
