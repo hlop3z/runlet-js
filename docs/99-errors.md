@@ -96,12 +96,12 @@ of `retryable`; `owner` only picks *which* code inside the class.
 | **413** | your script or context is over the size limit (`SCRIPT_TOO_LARGE` / `CONTEXT_TOO_LARGE`)                       |
 | **422** | can't process it and a retry won't help (typo, no `handler`, memory/op cap, a thrown script error, your park)  |
 | **500** | the robot itself broke (`INTERNAL`, rare!) — retry after the `Retry-After`                                     |
-| **503** | transient — a tool is down, at capacity, over quota, or a retryable timeout — retry after the `Retry-After`    |
+| **503** | transient — a tool is down, at capacity, or a retryable timeout — retry after the `Retry-After`                |
 
 **No `429`.** Rate-limit/quota/capacity conditions are all `503`: `429` has a `4xx`
 *digit* but retry *meaning*, so a one-digit worker would wrongly park it. The `Retry-After`
-header (seconds) rides every `503`/`500` and carries the *when* — a short backoff for
-capacity, a longer one seeded from a circuit-breaker cool-down.
+header (seconds) rides every `503`/`500` and carries the *when*: the operator's configured
+`retry_after_seconds` (default `1`).
 
 ## Try-again-later (`retryable`) 🔁
 
