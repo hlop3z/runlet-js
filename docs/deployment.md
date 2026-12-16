@@ -1,17 +1,13 @@
 # Deployment & production hardening
 
 runlet is a stateless service: `POST /execute` runs a JS `handler(ctx)` in a
-sandboxed QuickJS context and returns `{data, error, meta}`. The box ships **three in-engine
-built-ins** — `http`, `s3`, and `io` — and links no network drivers and holds no backend
-credentials. Any other capability (a database, cache, queue, mail relay, …) is reached with
-`$std.io.call("<name>", …)` and resolved either **box-direct** to a co-located loopback service
-(`local_resources` config) or by the **egress broker** (which holds the drivers +
-credentials). This guide is the operator's checklist for running it safely under load.
-Depth lives in the design notes ([resilience.md](design/resilience.md),
-[pooled-capabilities.md](design/pooled-capabilities.md),
-[resource-egress.md](design/resource-egress.md), [network-fabric.md](design/network-fabric.md),
-[multitenant-trust.md](design/multitenant-trust.md)); this page is the "what to actually
-set, and why" synthesis.
+sandboxed QuickJS context and returns `{data, error, meta}`. The box ships **two in-engine
+built-ins** — `http` and `s3` — and links no network drivers and holds no backend
+credentials. Any other service (a database, cache, queue, mail relay, …) is reached over
+`$std.http` to a service you run and allowlist (§5). This guide is the operator's checklist for
+running it safely under load. Depth lives in the design notes
+([resilience.md](design/resilience.md), [multitenant-trust.md](design/multitenant-trust.md));
+this page is the "what to actually set, and why" synthesis.
 
 ## First run (Docker)
 
@@ -42,14 +38,9 @@ way. For anything past a quickstart, mount a full config over `/app/config.json`
 > - [ ] `allow_wildcard_hosts` left `false` unless a caller genuinely needs `allowed_hosts: ["*"]` (it collapses the host allowlist to the IP filter alone).
 > - [ ] `max_output_size` set in an untrusted-script deployment (caps the handler's returned JSON).
 > - [ ] `/metrics` and `/health` reachable only from the pod/mesh, never the public internet.
-> - [ ] Bulkhead (`max_concurrent_executions`) set to bound DB connections + blocking threads.
-> - [ ] `max_statement_timeout_ms` set **in `fabricd`'s config** and a server-side `statement_timeout` role default.
-> - [ ] `db_breaker_threshold` > 0 **in `fabricd`'s config** so a dead DB fast-fails instead of pinning threads.
-> - [ ] PgBouncer `query_timeout` set if you front Postgres with a transaction-mode pooler.
+> - [ ] Bulkhead (`max_concurrent_executions`) set to bound blocking threads and downstream load.
 > - [ ] Global per-tenant fairness lives at the gateway; runlet's is a per-pod backstop only.
-> - [ ] Backend credentials live **only** in `fabricd`'s `resources` config — never in the box's config or the request. Driver capabilities need a running `fabricd` (`broker_socket` or `broker_quic`).
-> - [ ] TLS on every backend connection **from `fabricd`** (`ssl: true` / `tls: true` / `rediss://` / `amqps://` in the resource definitions); secrets via `config.sys`.
-> - [ ] Remote (QUIC) `fabricd`: server cert pinned by fingerprint, client auth on (`sa-token` or `static`), `max_connections` sized, NetworkPolicy scoping who can reach it.
+> - [ ] Backend credentials live **only** in the services you put behind `http` — never in the box's config or the request; secrets via `config.sys`.
 > - [ ] Trusted-identity mode only behind the nexus edge: `trusted.assert_network_isolation` asserted **and** enforced out of band with a NetworkPolicy.
 > - [ ] k8s: SIGTERM grace ≥ `timeout_ms`, `/health` probes, HPA on CPU or bulkhead headroom.
 > - [ ] `task supply-chain` (audit + deny + vet) wired as a CI gate.
@@ -59,11 +50,8 @@ way. For anything past a quickstart, mount a full config over `/app/config.json`
 These are the difference between "internal demo" and "safe to point traffic at."
 
 - **Authenticate `/execute` (fail-closed).** The `/execute` caller is trusted — it runs
-  arbitrary JS and picks which operator-declared resources to use (`config.io`) — so an
-  unauthenticated reachable port is a full compromise (SSRF pivot, mail relay, use of any
-  provisioned resource). (Credentials themselves never ride in the request or the box's
-  config — they live in the egress broker's `resources` config, §5 — but a
-  reachable executor is still a pivot into everything the operator provisioned.) runlet
+  arbitrary JS and picks which allowlisted hosts to call — so an unauthenticated reachable port
+  is a full compromise (SSRF pivot, use of every service the operator allowlisted). runlet
   **refuses to start** on a non-loopback bind unless you either set `access_token` (a shared
   secret; requests must send `Authorization: Bearer <token>`, constant-time compared) or
   explicitly set `allow_unauthenticated: true` to assert auth is terminated upstream
@@ -86,35 +74,15 @@ These are the difference between "internal demo" and "safe to point traffic at."
 
 ## 2. Resilience config (map the tiers to knobs)
 
-The full model is [resilience.md](design/resilience.md). The knobs split across the two
-processes: the **box** owns the request-side tiers (bulkhead, wall-clock, fairness — its
-`engine` block), while **`fabricd`** owns the driver-side tiers (statement-timeout clamp,
-connect breaker — its own config, since it holds the driver connections):
+The full model is [resilience.md](design/resilience.md). The box owns the request-side tiers
+(bulkhead, wall-clock, fairness — its `engine` block). Database-side timeouts and connect
+breakers belong to whatever service you put behind `http` (§5):
 
 | Knob                                                 | Tier | What it does                                                                                                | Production guidance                                                                                                                                                                                                                                            |
 | ---------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `max_concurrent_executions` (box)                    | 1    | Bulkhead: caps concurrent executions; excess fast-fails `429 OVERLOADED`.                                   | **Set it explicitly.** The default (auto = cores × 16) is high; size it to your DB connection budget — every concurrent `db` execution holds one connection. A value near your pool/`DEFAULT_POOL_SIZE` keeps a slow DB from exhausting threads + connections. |
-| `timeout_ms` (box)                                   | 2    | Wall-clock execution budget; also the per-query client-side DB deadline.                                    | The robust backstop for a hung query. Keep it tight (a few seconds) — it bounds how long a single request can pin a blocking thread.                                                                                                                           |
-| `max_statement_timeout_ms` (`fabricd`)               | 0    | Ceiling a `db` resource's `statement_timeout_ms` cannot exceed (clamped at resolve time).                   | Set it (e.g. `1000`–`5000`). Then **also** set a server-side default — see below — because the session `SET` is best-effort through a transaction pooler.                                                                                                      |
-| `db_breaker_threshold` / `db_breaker_cooldown_ms` (`fabricd`) | 3 | Per-target circuit breaker: fast-fails a DB that keeps failing to connect.                                | Turn it on (`threshold` 3–5). Measured win under a dead DB: 54× throughput, 281× lower p99 (resilience.md). `0` = off (default).                                                                                                                               |
+| `max_concurrent_executions` (box)                    | 1    | Bulkhead: caps concurrent executions; excess fast-fails `429 OVERLOADED`.                                   | **Set it explicitly.** The default (auto = cores × 16) is high; size it to what your downstream services can absorb. |
+| `timeout_ms` (box)                                   | 2    | Wall-clock execution budget; also bounds every outbound `http` call.                                        | The robust backstop for a hung downstream. Keep it tight (a few seconds) — it bounds how long a single request can pin a blocking thread. |
 | `max_concurrent_per_partition` / `partition_buckets` (box) | 5 | Per-`X-Partition-Key` concurrency cap — a noisy key fast-fails `429 PARTITION_OVERLOADED` on its own share. | Optional per-pod backstop. **Global** per-tenant fairness is the gateway's job (see §6). `0` = off.                                                                                                                                                            |
-
-**The Tier 0 server-side default (do not skip).** runlet issues `statement_timeout` as a
-session `SET` at connect. On a direct connection that's a hard guarantee; behind a
-**transaction-mode PgBouncer** it is best-effort (the `SET` may bind to a different server
-connection than the autocommit query). For a real guarantee set it operator-side:
-
-```sql
-ALTER ROLE app_user SET statement_timeout = '5s';
-```
-
-or a PgBouncer `connect_query`. See [pooled-capabilities.md](design/pooled-capabilities.md).
-
-**Tier 4 — PgBouncer's own timeouts.** If you front Postgres with PgBouncer, set
-`query_timeout` (slightly above your expected `statement_timeout`) and optionally
-`query_wait_timeout`. It's an independent layer that catches a runaway query even when the
-session `SET` is lost, and below runlet's wall-clock deadline. There's no runlet code for this —
-it's pooler config.
 
 ## 3. Sizing the sandbox
 
@@ -124,37 +92,17 @@ it's pooler config.
 | `memory_limit`                         | Per-execution heap cap.                                         | Human sizes (`"32mb"`). A fat handler/module eats its own request's budget.                                                                                                                                                                  |
 | `max_stack_size`                       | Per-execution stack cap.                                        | Guards runaway recursion.                                                                                                                                                                                                                    |
 | `max_script_size` / `max_context_size` | Max bytes for the script and the context payload.               | Validated before execution. `max_context_size` left at `0` auto-derives to `memory_limit / 8`; an explicit value is **capped at `memory_limit / 4`** (the ~4× JSON-parse heap cost), so a max-size context always parses instead of OOM-ing. |
-| `max_ops`                              | Cap on total external operations (db/http/mail/…) per execution. | Bounds a handler's downstream fan-out.                                                                                                                                                                                                       |
+| `max_ops`                              | Cap on total external operations (`http`/`s3`/…) per execution. | Bounds a handler's downstream fan-out.                                                                                                                                                                                                       |
 | `max_output_size`                      | Max bytes of JSON the handler may return.                       | `0` = off (bounded by `memory_limit`). Set it for untrusted scripts so one handler can't return a `memory_limit`-sized blob; over-cap fails `OUTPUT_TOO_LARGE` (422).                                                                         |
 
 Sizes accept human-readable byte strings (`"32mb"`, `"1mb"`). The body limit is derived from
 `max_script_size + max_context_size`.
 
-## 4. TLS to backends (connections originate from `fabricd`)
+## 4. Outbound TLS and the `http` allowlist
 
-The broker-serviced capabilities (`db`/`mail`/`redis`/`amq`/`auth`) connect to
-**operator-supplied** hosts, so they are trusted and not SSRF-guarded — but the connection
-originates from **`fabricd`**, not the box: the box only forwards logical resource names over
-its broker session (§5). Encrypt the backend hop in transit in the **resource
-definitions** in `fabricd`'s config:
-
-- `db`: `"ssl": true` (e.g. AWS RDS/Aurora, managed Postgres).
-- `redis`: `rediss://…` (e.g. ElastiCache in-transit encryption).
-- `amq`: `"tls": true` for `amqps://` (+ optional `"ca_cert"`).
-- `mail`: `"tls": "starttls"` (or `"wrapper"` for implicit SMTPS).
-
-All of them reuse `fabricd`'s single process-wide `aws-lc-rs` rustls provider — no second
-crypto stack. For an internal CA / self-signed cert, the platform trust store applies **in
-`fabricd`'s image** — mount your CA bundle into *that* image's trust path (or use the
-per-resource `ca_cert` where supported).
-
-The box↔broker hop itself is either a local Unix-domain socket (same host — no TLS
-needed, gated by filesystem permissions) or QUIC with TLS 1.3, a pinned server certificate,
-and client auth — see §5.
-
-(`http`/`s3` are the exception: they stay **in-box** — SSRF-guarded HTTP / pure SigV4
-presigning — so their egress originates from the box. See
-[resilience.md](design/resilience.md) on the two trust models.)
+Every outbound connection originates from the box's in-engine `http`/`s3` clients, which reuse
+the single process-wide `aws-lc-rs` rustls provider — no second crypto stack. For an internal
+CA / self-signed cert, mount your CA bundle into the image's trust path.
 
 **The `http` host allowlist.** A request's `allowed_hosts` names the hosts the `http` client may
 reach; the SSRF guard additionally blocks any host that resolves to a private/internal IP
@@ -164,81 +112,39 @@ IP filter alone, so it is **ignored unless** `allow_wildcard_hosts: true` is set
 honored in `debug` mode). Prefer an explicit host list; reach for the wildcard only when a
 trusted caller genuinely needs open egress.
 
-## 5. Reaching brokered resources (an egress broker)
+## 5. Reaching databases and other services
 
-> **The box ships without a broker.** A deployment serving only deterministic / `http` / `s3` /
-> box-direct requests needs none of this section. A broker is required *only* for `io` resources
-> that resolve to one. The box owns the wire contract (`crates/runlet-wire`); **`fabricd`** is the
-> **reference broker**, maintained in its **own repo** (`github.com/hlop3z/fabricd`) and versioned
-> independently — anything that speaks the contract can stand in for it. The rest of this section
-> describes that broker role using `fabricd` as the concrete example.
+The box links no database driver and holds no backend credentials. To give scripts a database,
+cache, queue or mail relay, run a small service next to the box that holds the driver and the
+credentials, allowlist it by `host:port`, and call it with `$std.http`:
 
-`fabricd` owns two things the box deliberately does not: the operator `resources`
-credential table (logical name → driver kind + endpoint + credentials, loaded from
-`FABRICD_CONFIG`, default `fabricd.json`) and every network driver. A request lists the
-resources it may use as a **flat allowlist** of logical names (e.g. `"io": ["orders","cache"]`)
-and reaches them with `$std.io.call("orders", …)`; the box forwards only the *names*, and `fabricd`
-resolves them — credentials never reach the box. Treat `fabricd.json` as a secret file. Full
-rationale: [resource-egress.md](design/resource-egress.md); QUIC transport details:
-[network-fabric.md](design/network-fabric.md).
+```jsonc
+// request config
+{ "allowed_hosts": ["localhost:8000"] }
+```
 
-**Box-direct local egress (no broker).** For a **co-located** service the operator can skip
-`fabricd` entirely: bind a logical name to a loopback endpoint in the box's global
-`local_resources` map (`{"pricing": {"url": "http://localhost:8080"}}`). `$std.io.call("pricing", …)`
-then POSTs the identical `{action, payload}` envelope straight to that endpoint. Box-direct
-targets are **loopback-only** — the box refuses to start if one points at a public address (a
-remote target must go through a broker).
+```js
+function handler(ctx) {
+  const r = $std.http.post("http://localhost:8000/orders/get", { id: ctx.id });
+  return json(r.data);
+}
+```
 
-**No `fabricd`, no broker drivers — by design.** A deployment serving only deterministic /
-`http` / `s3` / box-direct requests needs no broker at all. If a request names a
-broker-resolved resource and neither `broker_socket` nor `broker_quic` is configured, it is
-rejected `503 EGRESS_UNAVAILABLE`; a name absent from the request's `config.io` allowlist (or
-one the operator never bound) is a `400 RESOURCE_NOT_FOUND`.
+A named `host:port` entry is the one target that bypasses the private-IP block (without
+`debug`), and every other `http` guard still applies (redirect re-validation, `max_ops`, the
+wall-clock deadline). Database-side timeouts, poolers and connect breakers are that service's
+concern, not the box's.
 
-### As a local broker (UDS — the zero-config default)
+If you embed `runlet-core` as a library instead of running the HTTP server, you can also compile
+a driver straight into your own binary as a `CapabilityDef`
+([docs/03-capabilities.md](03-capabilities.md)).
 
-Run `fabricd` next to the box (same pod/host). It binds a Unix-domain socket
-(`FABRICD_SOCKET` env or `socket` in its config; default `/tmp/fabricd.sock`), and the
-box points `broker_socket` at that path. The socket is gated by **filesystem
-permissions** — no token rides the UDS hop — so scope the socket file to the two
-processes (in k8s: an `emptyDir` volume shared by the two containers of the pod).
-`fabricd` also owns the driver-side resilience knobs (§2): `max_statement_timeout_ms`,
-the Tier 0 ceiling clamping any `db` resource's `statement_timeout_ms`, and
-`db_breaker_threshold` / `db_breaker_cooldown_ms`, the Tier 3 per-target connect
-breaker (daemon-global, so trip state accumulates across sessions). Set `metrics_listen`
-(e.g. `127.0.0.1:9090`) to scrape the daemon's own counters —
-`fabricd_db_breaker_trips_total`, `fabricd_auth_failures_total` — as plaintext Prometheus
-text; scope it like the box's `/metrics` (pod-local / mesh, never a public ingress).
-
-### As a shared network service (QUIC)
-
-Many box pods can share one replicated `fabricd` `Deployment` instead of a per-pod
-broker. Enable the `quic` block in `fabricd`'s config and `broker_quic` in the box's
-(one daemon can serve UDS and QUIC at once). Three independent security layers apply —
-configure all of them:
-
-- **Encryption / anti-MITM: a pinned self-signed cert.** `fabricd` presents
-  `server_cert`/`server_key` (one static self-signed PEM — no CA, no cert-manager); each
-  box pins it by SHA-256 fingerprint (`broker_quic.server_cert_pin`, 64 hex chars) and
-  must send a matching `server_name`. Rotating the cert means updating the pin on every
-  box.
-- **Client auth (`quic.auth.mode`).** `none` is only safe on a strictly isolated network.
-  `static` is an opaque shared secret (`static_token`, constant-time compared;
-  `previous_token` allows zero-downtime rotation). `sa-token` — the production primary —
-  verifies a k8s projected `ServiceAccount` token offline against the cluster JWKS
-  (`audience` + `issuer` required; prefer an explicit in-cluster `jwks_url` + the mounted
-  `ca_cert`; fail-closed until the first JWKS fetch). On the box, set exactly one of
-  `broker_quic.auth_token` (static) or `auth_token_file` (the projected token path,
-  re-read per session as the kubelet rotates it).
-- **Reachability: a NetworkPolicy** restricting which namespaces/pods may reach the
-  `fabricd` Service at all.
-
-Operational knobs: `quic.listen` (`host:port` UDP bind), `quic.max_connections`
-(default 1024) caps concurrent connections, and per-connection stream concurrency is
-capped by the transport — one misbehaving box can't starve the broker. On the box,
-`broker_quic.replicas` lists endpoints to dial (a headless-Service DNS name works;
-replicas are tried in turn for client-side failover). `fabricd` replicas are stateless —
-the `resources` table is read-only config, so scale them like any Deployment.
+> **Migrating from `local_resources` / `broker_socket` / `broker_quic`.** These settings were
+> removed. They are ignored if left in config (and `config.io` is ignored in requests). Replace a
+> `local_resources` binding `{"pricing": {"url": "http://localhost:8080"}}` with
+> `"allowed_hosts": ["localhost:8080"]` and change `$std.io.call("pricing", action, payload)` to
+> `$std.http.post("http://localhost:8080", { action, payload }).data` — the same
+> `{action, payload}` body the box used to send.
 
 ## 6. Multi-tenant fairness under k8s
 
@@ -269,12 +175,9 @@ trusts blindly. Full model: [multitenant-trust.md](design/multitenant-trust.md).
   (acting-org assurance, N5) — a tenant-scoped request without it is rejected fail-closed.
 - **What flips on.** Anonymous and suspended principals are rejected; the caller-asserted
   `X-Partition-Key` is dropped and Tier 5 fairness + the bytecode-cache namespace key off
-  the trusted tenant id; the tenant id is forwarded in the broker session handshake, so
-  resource resolution is **tenant-scoped** (give each binding in `fabricd`'s `resources` a
-  `tenant` — a name bound to another tenant resolves as `RESOURCE_NOT_FOUND`, so existence
-  never leaks across workspaces).
+  the trusted tenant id.
 - **Authorization + quota (optional).** `trusted.capability_entitlements` maps a
-  capability name — a logical resource name in `config.io`, or `"http"`/`"s3"` — to the
+  capability name (`"http"`/`"s3"`) to the
   entitlement/role a member must hold; an unlisted name is ungated. `trusted.quota` gates
   per-tenant in-flight usage by plan (from
   the plan header): an unknown plan gets the most restrictive configured limit, and an
@@ -295,17 +198,9 @@ trusts blindly. Full model: [multitenant-trust.md](design/multitenant-trust.md).
 
 `$std.secrets` values are **opaque handles** inside JS — the plaintext never enters the sandbox;
 a script can only ever return the `"[secret:NAME]"` placeholder, never the value (see
-[docs/09-sys.md](09-sys.md)). Supply them in `config.sys`. The request `config` no longer carries
-driver credentials (they live in `fabricd`'s `resources` config, §5 — keep *that* file secret),
-but `config.sys.secrets` still does, so terminate TLS in front of runlet and
-don't log request bodies.
-
-**Mail relay abuse (untrusted scripts).** A handler chooses its own `to`/subject/body against the
-operator's SMTP relay, so for untrusted scripts constrain it in the operator's `mail` resource
-(in `fabricd`'s config): set
-`allowed_recipient_domains` (a recipient whose domain is off-list is rejected before send) and
-`max_sends` (per-execution cap on mail `send` operations, on top of `max_recipients` per message). Together
-they keep a handler from turning the relay into an open spam cannon.
+[docs/09-sys.md](09-sys.md)). Supply them in `config.sys`. The request `config` carries no
+driver credentials (they live in the services behind `http`, §5), but `config.sys.secrets` and
+`config.s3` do, so terminate TLS in front of runlet and don't log request bodies.
 
 ## 9. Kubernetes specifics
 
@@ -333,10 +228,9 @@ Scrape `GET /metrics` (Prometheus text, no client library). The series and sugge
 | -------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `runlet_executions_total{outcome}`                  | A rising `internal_error` / `timeout` / `capability_error` rate.                     |
 | `runlet_overload_total{scope}`                      | Sustained `global` shedding (under-provisioned) or `partition` shedding (a hot key). |
-| `runlet_db_breaker_trips_total`                     | Box-side series only — reports `0` since the breaker runs in `fabricd`. Scrape `fabricd`'s `metrics_listen` endpoint instead: any increase in `fabricd_db_breaker_trips_total` = a database is flapping/down; a spike in `fabricd_auth_failures_total` = someone is probing the QUIC listener. |
 | `runlet_bulkhead_permits_available` / `_total`      | Available trending toward 0 = at capacity (scale).                                   |
 | `runlet_execution_duration_seconds`                 | SLO latency objectives via `histogram_quantile` (p95/p99).                           |
-| `runlet_capability_op_duration_seconds{capability}` | Which downstream (db/http/…) is slow, not just total.                                 |
+| `runlet_capability_op_duration_seconds{capability}` | Which downstream (`http`/`s3`) is slow, not just total.                               |
 
 Every response also carries `meta.trace_id`, logged server-side with the raw cause — grep one
 ID across the mesh for support.
@@ -364,7 +258,7 @@ cardinality rule: identity would explode Prometheus series at multi-tenant scale
   edge `traceparent` decision is always honored; the collector does tail-sampling for errors/slow.
 - Export is non-blocking (batch processor, drop-on-full) and fail-open: an unreachable collector
   never fails startup or a request. On graceful shutdown buffered spans are flushed.
-- **Edge propagation (N6):** for one trace across edge → box → broker, the nexus edge must inject
+- **Edge propagation (N6):** for one trace across edge → box, the nexus edge must inject
   a W3C `traceparent`; the box continues it. Until then, box-rooted traces still work. See
   `docs/design/nexus-upstream-requirements.md` (N6).
 

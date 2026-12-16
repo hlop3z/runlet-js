@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/runlet-wire",
     "crates/runlet-core",
     "crates/runlet",
     "crates/runlet-bench",
@@ -47,9 +46,7 @@ tracing-opentelemetry = "0.29"
 # -- shared --
 serde = { version = "1", features = ["derive"] }
 # Vetted, single-purpose constant-time equality primitive (`ConstantTimeEq`), already present
-# transitively in the tree. Adopted (design D4) to back the one shared `ct_eq` used by the
-# edge service-credential check (box) and the `fabricd` static-token check — replacing two
-# duplicated hand-rolled copies.
+# transitively in the tree. Backs the edge service-credential check's `ct_eq` (`runlet`).
 subtle = { version = "2", default-features = false }
 # `raw_value` — the engine's `emit` effects + the `{data,error}` envelope use `RawValue`.
 # Declared directly so a `--no-default-features` core build (no drivers to pull it in) has it.
@@ -96,18 +93,6 @@ hmac = "0.13"
 sha2 = "0.11"
 percent-encoding = "2"
 rustls = "0.23"
-# QUIC transport for the box↔fabricd remote egress link (the network alternative to the local
-# UDS). `default-features = false` + `rustls-aws-lc-rs` keeps it on the one process-wide
-# `aws-lc-rs` rustls provider (NOT the default `ring`), reusing the existing crypto stack. See
-# `docs/design/network-fabric.md` (QUIC remote transport).
-quinn = { version = "0.11", default-features = false, features = [
-    "runtime-tokio",
-    "rustls-aws-lc-rs",
-    "log",
-] }
-# Self-signed cert generation for the QUIC transport tests only (a dev-dependency). `aws_lc_rs`
-# backend (not `ring`) to avoid pulling a second crypto stack even into tests.
-rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 # ES256 JWS verification for the trusted signed-identity contract (contract.rs). VERIFY-only —
 # the box never signs. `default-features = false` + `aws_lc_rs` reuses the process-wide aws-lc-rs
 # provider (the `ring`-free posture the whole workspace holds; `cargo tree -i ring` stays empty)
@@ -118,8 +103,7 @@ reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
     "rustls",
 ] }
-# Plain decimal math for the `$`/Decimal global (decimal.rs). The Postgres NUMERIC decode
-# (rust_decimal's `db-tokio-postgres` feature) lives with the drivers in the fabricd repo.
+# Plain decimal math for the `$`/Decimal global (decimal.rs).
 rust_decimal = "1"
 # Jinja2 templating for the `$std.template` value-util (template.rs). Pure Rust, single required
 # dependency (`serde`, already in-tree), no C toolchain and no second crypto stack. Default features

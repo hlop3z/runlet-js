@@ -12,10 +12,10 @@ use uuid::Uuid;
 
 use runlet_core::errors::{ErrorCategory, ErrorDebug, ErrorEnvelope, ErrorOwner, ErrorSource};
 use runlet_core::registry::ScriptRegistry;
-use runlet_wire::ct_eq;
 
 use crate::authz::authorize_capabilities;
 use crate::contract::ContractVerifier;
+use crate::ct::ct_eq;
 use crate::identity::TrustedIdentity;
 use crate::quota::{QuotaExceeded, QuotaGuard};
 
@@ -465,11 +465,10 @@ pub(crate) fn resolve_partition(
     identity.map_or(caller_asserted, |id| id.tenant.clone())
 }
 
-/// The capabilities a request exercises — the flat logical resource names in `config.io` plus the
-/// in-engine `http`/`s3` when their config is present. Used by the member-authz gate (which now
-/// keys `capability_entitlements` by logical resource name, not kind).
+/// The capabilities a request exercises — the in-engine `http`/`s3` when their config is present.
+/// Used by the member-authz gate (`capability_entitlements` is keyed by capability name).
 pub(crate) fn requested_capabilities(config: &RequestConfig) -> Vec<&str> {
-    let mut names: Vec<&str> = config.io.enabled_names();
+    let mut names: Vec<&str> = Vec::new();
     if !config.allowed_hosts.is_empty() {
         names.push("http");
     }

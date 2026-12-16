@@ -18,7 +18,6 @@ use std::sync::Arc;
 use crate::bytecode::BytecodeCacheStats;
 use crate::capability::{CapabilityDef, CapabilityRegistry, RegistryError};
 use crate::config::EngineConfig;
-use crate::egress::Egress;
 use crate::engine::{
     self, Effect, EngineError, ExecOutcome, ExecParams, LogEntry, LogLevel, Profile,
 };
@@ -87,10 +86,10 @@ pub struct CapabilitySet<'a> {
     pub s3: Option<&'a S3Config>,
     /// `$std` env/secrets context.
     pub sys: Option<&'a SysConfig>,
-    /// Names of registered egress capabilities (from the host's builder registry) to enable for
-    /// this request. A registered def's wrapper is injected only if its name appears here — the
-    /// per-request, opt-in gate for every driver-backed capability. The connection + credentials
-    /// live in the wired [`Egress`] port, resolved operator-side from the logical resource name.
+    /// Names of registered capabilities (from the host's builder registry) to enable for this
+    /// invocation. A registered def's wrapper is injected only if its name appears here — the
+    /// embedder's opt-in gate for every composed capability. The connection + credentials live in
+    /// the def's in-process [`crate::Egress`] backend.
     pub io: &'a [&'a str],
 }
 
@@ -110,8 +109,8 @@ impl CapabilitySet<'_> {
 /// One execution request.
 ///
 /// `#[non_exhaustive]`: construct via [`Invocation::inline`] / [`Invocation::registered`] and
-/// the builder setters, never a struct literal. This makes additive fields (like the
-/// `egress` port) backward-compatible for external consumers (see
+/// the builder setters, never a struct literal. This makes additive fields backward-compatible
+/// for external consumers (see
 /// `crates/runlet-core/CONSUMER_NOTES.md` item #2).
 #[non_exhaustive]
 pub struct Invocation<'a> {
@@ -123,10 +122,6 @@ pub struct Invocation<'a> {
     pub profile: Profile,
     /// Capabilities to inject (subject to the profile).
     pub caps: CapabilitySet<'a>,
-    /// Optional I/O egress seam (the `io.call` global). `None` = no `io` global.
-    /// Withheld under [`Profile::Deterministic`] (it performs I/O). The HTTP front passes
-    /// `None`; a broker-backed consumer wires its egress here.
-    pub egress: Option<Arc<dyn Egress>>,
     /// Partition/tenant namespace for the bytecode cache key. Identical source under different
     /// namespaces gets separate cache entries (no cross-tenant dedup / compile-timing leak).
     /// `None` = global. Typically the caller's partition key.
@@ -152,7 +147,6 @@ impl fmt::Debug for Invocation<'_> {
             .field("context_json", &self.context_json)
             .field("profile", &self.profile)
             .field("caps", &self.caps)
-            .field("egress", &self.egress.as_ref().map(|_res| "<egress>"))
             .field("cache_namespace", &self.cache_namespace)
             .field("log_level", &self.log_level)
             .field("default_currency", &self.default_currency)
@@ -162,7 +156,7 @@ impl fmt::Debug for Invocation<'_> {
 
 impl<'a> Invocation<'a> {
     /// An invocation from inline source + JSON context, defaulting to [`Profile::Full`], no
-    /// capabilities ([`CapabilitySet::NONE`]), no egress port, and the global (unnamespaced)
+    /// capabilities ([`CapabilitySet::NONE`]), and the global (unnamespaced)
     /// bytecode cache. Refine with the builder setters.
     #[must_use]
     pub const fn inline(source: &'a str, context_json: &'a str) -> Self {
@@ -184,7 +178,6 @@ impl<'a> Invocation<'a> {
             context_json,
             profile: Profile::Full,
             caps: CapabilitySet::NONE,
-            egress: None,
             cache_namespace: None,
             log_level: None,
             default_currency: None,
@@ -202,13 +195,6 @@ impl<'a> Invocation<'a> {
     #[must_use]
     pub const fn caps(mut self, caps: CapabilitySet<'a>) -> Self {
         self.caps = caps;
-        self
-    }
-
-    /// Sets the I/O egress port (the `io.call` seam).
-    #[must_use]
-    pub fn egress(mut self, egress: Arc<dyn Egress>) -> Self {
-        self.egress = Some(egress);
         self
     }
 
@@ -294,12 +280,8 @@ impl ResolvedSource<'_> {
 
 impl LogicHost {
     /// Builds a host from a runtime pool, the script registry, and the engine [`HostSettings`],
-    /// with **no** registered egress capabilities (the deterministic / `http` / `s3`-only host).
-    /// To compose driver-backed capabilities, use [`builder`](Self::builder).
-    ///
-    /// As of the resource-egress trust flip the host drives no I/O itself — every driver runs in
-    /// the consumer's wired [`Egress`] (a broker) — so it no longer takes a tokio
-    /// `Handle` or a `db` circuit breaker (see `docs/design/resource-egress.md` step 5).
+    /// with **no** registered capabilities (the deterministic / `http` / `s3`-only host). To
+    /// compose capabilities, use [`builder`](Self::builder).
     #[must_use]
     pub fn new(pool: JsPool, registry: Arc<ScriptRegistry>, settings: HostSettings) -> Self {
         Self {
@@ -316,7 +298,7 @@ impl LogicHost {
     /// parameter per capability — so adding or removing a capability never changes a downstream
     /// signature. See [`LogicHostBuilder`].
     #[must_use]
-    pub fn builder(
+    pub const fn builder(
         pool: JsPool,
         registry: Arc<ScriptRegistry>,
         settings: HostSettings,
@@ -326,7 +308,6 @@ impl LogicHost {
             registry,
             settings,
             capabilities: Vec::new(),
-            fallback: None,
         }
     }
 
@@ -384,6 +365,11 @@ impl LogicHost {
     /// `CodeRef::Registered` miss ([`EngineError::ScriptNotFound`]), a pool/runtime
     /// acquisition failure, or context creation ([`EngineError::Internal`]). Every
     /// in-execution failure is carried in `Outcome.result` as [`ExecOutcome::Error`].
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the port takes the invocation by value so its signature stays stable when a \
+                  future non-`Copy` field is added (`Invocation` is `#[non_exhaustive]`)"
+    )]
     pub fn run(&self, inv: Invocation<'_>) -> Result<Outcome, EngineError> {
         if !self.pool.is_accepting() {
             return Err(EngineError::ShuttingDown);
@@ -421,7 +407,6 @@ impl LogicHost {
                 sys_config: inv.caps.sys,
                 registry: Some(&self.capabilities),
                 enabled_io: inv.caps.io,
-                egress: inv.egress,
                 default_currency: inv.default_currency,
                 max_ops: self.limits.max_ops,
                 max_emit_kind_len: self.limits.max_emit_kind_len,
@@ -456,7 +441,7 @@ impl LogicHost {
     }
 }
 
-/// Composes a [`LogicHost`] from [`CapabilityDef`]s plus an optional fallback egress (D1).
+/// Composes a [`LogicHost`] from [`CapabilityDef`]s (D1).
 ///
 /// Capabilities accumulate as data; [`build`](Self::build) collapses them into a single
 /// non-generic [`LogicHost`] — there is deliberately no capability type parameter, so a
@@ -470,8 +455,6 @@ pub struct LogicHostBuilder {
     settings: HostSettings,
     /// Accumulated capability definitions, in registration order.
     capabilities: Vec<CapabilityDef>,
-    /// Optional fallback egress for names without a locally-bound backend.
-    fallback: Option<Arc<dyn Egress>>,
 }
 
 impl fmt::Debug for LogicHostBuilder {
@@ -484,10 +467,6 @@ impl fmt::Debug for LogicHostBuilder {
             .debug_struct("LogicHostBuilder")
             .field("limits", &self.settings.limits)
             .field("capabilities", &self.capabilities)
-            .field(
-                "fallback",
-                &self.fallback.as_ref().map(|_egress| "<fallback>"),
-            )
             .finish_non_exhaustive()
     }
 }
@@ -501,29 +480,21 @@ impl LogicHostBuilder {
         self
     }
 
-    /// Registers every capability in an iterator (e.g. a preset from `runlet-caps`).
+    /// Registers every capability in an iterator.
     #[must_use]
     pub fn capabilities<I: IntoIterator<Item = CapabilityDef>>(mut self, defs: I) -> Self {
         self.capabilities.extend(defs);
         self
     }
 
-    /// Sets the fallback egress consulted for any capability name without a locally-bound
-    /// backend (e.g. a broker serving the brokered capabilities).
-    #[must_use]
-    pub fn fallback_egress(mut self, egress: Arc<dyn Egress>) -> Self {
-        self.fallback = Some(egress);
-        self
-    }
-
-    /// Builds the host, validating the capability set (D1: duplicate names fail here, before any
-    /// request is served).
+    /// Builds the host, validating the capability set (D1: duplicate names and backend-less defs
+    /// fail here, before any request is served).
     ///
     /// # Errors
     ///
-    /// Returns [`RegistryError`] if two capabilities share a name.
+    /// Returns [`RegistryError`] if two capabilities share a name or one has no backend.
     pub fn build(self) -> Result<LogicHost, RegistryError> {
-        let capabilities = CapabilityRegistry::build(self.capabilities, self.fallback)?;
+        let capabilities = CapabilityRegistry::build(self.capabilities)?;
         Ok(LogicHost {
             pool: self.pool,
             limits: self.settings.limits,

@@ -69,10 +69,6 @@ The trusted tenant id (the acting workspace, opaque to the box) is the single ke
   runner).
 - **Bytecode-cache namespace**: identical source from different tenants never shares a cache entry
   (no cross-tenant dedup / compile-timing leak).
-- **Egress scope**: the box forwards the trusted tenant id in `WireInit`; `fabricd` resolves logical
-  resource names **only within that tenant's binding set** (`tenant` on each `TenantResourceBinding`;
-  a cross-tenant name resolves as `NotFound` so existence never leaks). Credentials never cross
-  workspaces, enforced where credentials live.
 - **Quota**: per-tenant plan-gated usage (below).
 
 `runlet` treats `x-workspace-id` as opaque and already-authorized; it never branches on "user vs org"
@@ -102,37 +98,13 @@ nexus's `docs/tenancy-and-identity.md` is the canonical model. It separates **th
 `runlet` deliberately abstracts nexus's `Workspace` into a generic `tenant` so it stays usable behind
 any identity plane, not permanently bound to nexus — the equivalence is written down, not unified.
 
-### Identity on the egress paths
+### Identity downstream
 
-The acting identity — tenant (*where*) and actor (*who*) — rides **both** egress transports on equal
-terms, so a logical `io` name can move between a co-located loopback service and a remote broker without
-dropping identity. Box-direct carries it as out-of-band `x-runlet-*` headers; the broker carries it in the
-`WireInit` session handshake (`tenant` + `actor`). The `{action, payload}` body is identical on both (D9).
-
-A box-direct `io` target (an operator-declared co-located loopback service) receives the acting identity
-as out-of-band `x-runlet-*` headers, never in the `{action, payload}` body (D9):
-
-- **`X-Runlet-Tenant`** (*where*) — the trusted tenant; the box-direct analogue of the broker's
-  `WireInit.tenant`. Emitted only when a trusted tenant is present.
-- **`X-Runlet-Actor`** (*who*) — the trusted acting **subject** (`TrustedIdentity.user`, the bare
-  `x-user-id` value; the *key id* for an api-key principal), so a consumer can build a who-did-what audit
-  trail. Emitted only when a trusted subject is present.
-- **`X-Runlet-Principal-Kind`** (*what authenticated* — `user`/`apikey`/`service`) and
-  **`X-Runlet-On-Behalf-Of`** (*the human behind an api-key*) — sourced from the **verified signed
-  contract**, so a consumer can branch a `service` writer vs a human and attribute an api-key action to
-  **both** the key (`X-Runlet-Actor`) and the human. Emitted **only** when a verified contract populated
-  them — absent on the plain trusted-header path and single-tenant.
-
-All are sourced **only** from the trusted-identity extractor. A routing key like an event stream may
-ride the untrusted `payload`, but an actor is a *trust assertion* and therefore must be out-of-band —
-the payload path is off-limits for it.
-
-Principal **kind** and **on-behalf-of** ride **both** transports on equal terms with tenant/actor: the
-box-direct headers above, and the broker's `WireInit.principal_kind` / `WireInit.on_behalf_of` fields
-(each `Option`, skipped when absent). They are forwarded **only** when a verified contract populated them,
-so a present `principal_kind` on the wire is always a *verified* fact, never a bare-header assertion;
-`X-Runlet-Actor` / `WireInit.actor` stay stably equal to the bare subject. (Earlier this design forwarded
-neither, because the box verified no signed assertions — the signed-contract sub-mode changed that.)
+The box no longer forwards identity to any downstream service: the egress broker (`WireInit`) and the
+box-direct `x-runlet-*` headers were removed on `drop-egress-broker`. A service reached over `http`
+receives only what the script sends. The trusted identity still drives the box's own decisions
+(partition, cache namespace, authz, quota, principal-kind admission) and rides spans/logs/events as
+attributes.
 
 **Gating** on kind is now a **box-wide admission allowlist**, `trusted.allowed_principal_kinds`
 (`openspec/specs/tenant-identity/spec.md`). Empty (the default) admits every kind. When non-empty, a
@@ -241,10 +213,9 @@ Non-sensitive gateway fields nexus carries as plain `x-runlet-*` headers (mode /
 **not** claims and are still read from headers in the sub-mode. The build-vs-adopt record for the verify
 crate (`jsonwebtoken`/`aws_lc_rs`) and the JWKS-cache build is in the change's `design.md` (D6/D7).
 
-Forwarding `principal_kind`/`on_behalf_of` downstream (broker `WireInit` + box-direct headers) is
-**done** — see "Identity on the egress paths" above. *Gating* on `principal_kind` is now **done** too,
-as the box-wide `trusted.allowed_principal_kinds` admission allowlist (see "Identity on the egress paths"
-above and `openspec/specs/tenant-identity/spec.md`). **Open (deferred):** per-script kind requirements
+*Gating* on `principal_kind` is **done**, as the box-wide `trusted.allowed_principal_kinds` admission
+allowlist (see `openspec/specs/tenant-identity/spec.md`). Downstream forwarding was removed with the
+broker (see "Identity downstream"). **Open (deferred):** per-script kind requirements
 (a script declaring "I require a `service` principal"); whether `supported_ctr` should be a min-version
 range.
 
@@ -256,7 +227,7 @@ edge service credential  →  trusted identity
      contract path:  verify x-identity-contract (sig · iss · aud · exp · ctr) → claims;
                      reject missing/invalid; suspended absent ⇒ deny; scope satisfied by the contract
   →  partition = trusted tenant (caller-asserted ignored)  →  member-capability authz
-  →  per-tenant quota admit  →  fabricd session (tenant-scoped)  →  Tier 5 + bulkhead  →  execute
+  →  per-tenant quota admit  →  Tier 5 + bulkhead  →  execute
 ```
 
 ## Out of scope
@@ -264,4 +235,3 @@ edge service credential  →  trusted identity
 - Tenant-scoped script registry — the registry is platform-provided first-party scripts only;
   tenants submit inline `script`, so there is nothing per-tenant to isolate.
 - Fine-grained role→resource policy (v2 / Cedar).
-- Full `ring` eviction (needs quinn 0.12+).

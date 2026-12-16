@@ -1,7 +1,7 @@
 //! Boot-time safety gates and config loading for [`Config`].
 //!
-//! The fail-closed startup guards (`check_exposure` and its three sub-checks — SSRF relaxation,
-//! trusted-header isolation, box-direct local resources) plus the file/env load path. Split from
+//! The fail-closed startup guards (`check_exposure` and its sub-checks — SSRF relaxation and
+//! trusted-header isolation) plus the file/env load path. Split from
 //! the struct definitions in the parent module so the policy logic reads on its own; the guards
 //! operate on the `pub(crate)` fields declared next door.
 
@@ -38,7 +38,6 @@ impl Config {
         }
         self.check_trusted_isolation(exposed)?;
         self.check_ssrf_relaxation(exposed)?;
-        self.check_local_resources()?;
         self.check_contract_config()?;
         self.check_principal_kind_admission()?;
         Ok(())
@@ -110,35 +109,6 @@ impl Config {
                  or disable the sub-mode to fall back to the plain trusted-header path.",
             )
             .into());
-        }
-        Ok(())
-    }
-
-    /// Box-direct local-egress boot guard (byo-capabilities D8): every declared binding must target
-    /// a loopback/private (co-located) address. A remote target is refused — a remote logical name
-    /// must go through a broker, so the box never holds a remote endpoint. Reuses the `http`
-    /// capability's classifier ([`runlet_core::check_local_egress_url`]) so one policy governs both
-    /// script-controlled `http` targets and operator-declared box-direct bindings.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error naming the first binding whose URL is unparseable, non-http(s), or resolves
-    /// to any public address.
-    #[expect(
-        clippy::iter_over_hash_type,
-        reason = "boot-guard validation order is irrelevant; every binding is checked and any \
-                  failure aborts startup"
-    )]
-    fn check_local_resources(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
-        for (name, resource) in &self.local_resources {
-            runlet_core::check_local_egress_url(&resource.url).map_err(|err| {
-                format!(
-                    "refusing to start: box-direct local resource '{name}' -> '{}' is invalid: \
-                     {err}. A box-direct binding must be a loopback/private (co-located) http(s) \
-                     endpoint; a remote target must go through a broker.",
-                    resource.url,
-                )
-            })?;
         }
         Ok(())
     }

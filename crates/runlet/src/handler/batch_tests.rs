@@ -3,8 +3,7 @@
 //! response-size truncation, and — the D5 GraphQL-batch-attack guard — per-item authorization.
 //! Egress is not wired (no broker), so items run deterministic scripts.
 
-use super::{AppState, BatchItem, BatchRequest, RequestConfig, RequestIo, TrustedRuntime, batch};
-use crate::broker::BrokerTransport;
+use super::{AppState, BatchItem, BatchRequest, RequestConfig, TrustedRuntime, batch};
 use crate::config::{BatchConfig, TrustedHeaders};
 use crate::quota::{PlanLimit, TenantQuota};
 use axum::Json;
@@ -47,9 +46,6 @@ fn state(trusted: Option<Arc<TrustedRuntime>>) -> AppState {
         error_debug: false,
         limiter: Arc::new(Semaphore::new(8)),
         partition_limiter: None,
-        transport: BrokerTransport::None,
-        local_resources: Arc::new(HashMap::new()),
-        local_client: reqwest::Client::new(),
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: 8,
         access_token: None,
@@ -274,7 +270,7 @@ async fn response_size_cap_truncates_offending_item() {
 #[tokio::test]
 async fn authorization_is_per_item() {
     let mut gate = HashMap::new();
-    drop(gate.insert("db".to_owned(), "db.write".to_owned()));
+    drop(gate.insert("http".to_owned(), "http.call".to_owned()));
     let app = state(Some(trusted_runtime(gate)));
     let hdrs = headers(&[
         ("x-workspace-id", "ws_a"),
@@ -284,7 +280,7 @@ async fn authorization_is_per_item() {
     let items = vec![
         BatchItem {
             config: RequestConfig {
-                io: RequestIo(vec!["db".to_owned()]),
+                allowed_hosts: vec!["example.com".to_owned()],
                 ..RequestConfig::default()
             },
             ..item("function handler(){ return { data: 'db' }; }")
@@ -513,29 +509,4 @@ async fn before_is_quota_gated() {
         body.get("results").is_none(),
         "no item runs past the barrier"
     );
-}
-
-/// 4.7b — Gates: I/O in `before` is gated exactly as for an item — with no broker, a `before`
-/// naming a broker-resolved `io` resource fails closed (`EGRESS_UNAVAILABLE`), a barrier that runs
-/// no items. (The box HTTP front always runs the full profile; fail-closed egress is the box-level
-/// analogue of the spec's "profile denies I/O in lifecycle phases".)
-#[tokio::test]
-async fn before_io_fails_closed() {
-    let app = state(None);
-    let items = vec![item("function handler(){ return { data: 1 }; }")];
-    let before = Some(BatchItem {
-        config: RequestConfig {
-            io: RequestIo(vec!["orders".to_owned()]),
-            ..RequestConfig::default()
-        },
-        ..phase("function handler(ctx){ return { data: ctx.io ? 1 : 0 }; }")
-    });
-    let (status, body) = run_full(&app, HeaderMap::new(), items, before, None, None).await;
-    assert_ne!(
-        status,
-        StatusCode::OK,
-        "no broker ⇒ before I/O fails closed"
-    );
-    assert_eq!(body["error"]["code"], "EGRESS_UNAVAILABLE");
-    assert!(body.get("results").is_none(), "the barrier runs no items");
 }

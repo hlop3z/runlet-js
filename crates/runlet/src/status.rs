@@ -107,7 +107,6 @@ mod tests {
         for (owner, code, expected) in [
             (ErrorOwner::Operator, "INTERNAL", 500),
             (ErrorOwner::Operator, "SHUTTING_DOWN", 503),
-            (ErrorOwner::Operator, "EGRESS_UNAVAILABLE", 503),
             (ErrorOwner::Operator, "OVERLOADED", 503),
             (ErrorOwner::Caller, "PARTITION_OVERLOADED", 503),
             (ErrorOwner::Caller, "QUOTA_EXCEEDED", 503),

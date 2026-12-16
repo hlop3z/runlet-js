@@ -53,7 +53,7 @@ so a **program** can decide what to do:
 | Field       | What it tells you                                                                              |
 | ----------- | ---------------------------------------------------------------------------------------------- |
 | `type`      | the big bucket: `request`, `runtime`, `script`, or `capability` (see below)                    |
-| `source`    | who it came from: `engine`, `handler`, `http`/`s3`, or the capability nickname you called via `$std.io.call` |
+| `source`    | who it came from: `engine`, `handler`, `http`/`s3`, or a capability your embedder composed |
 | `code`      | a stable label you can switch on, like `DB_CONSTRAINT`. Never changes meaning.                 |
 | `message`   | a short, safe sentence for humans. (Secrets/PII never go here.)                                |
 | `retryable` | `true` = trying again might help; `false` = it won't, don't bother                             |
@@ -76,7 +76,7 @@ so a **program** can decide what to do:
 
 - **`caller`** — whoever sent the request (it was malformed).
 - **`developer`** — the script author (a bug, bad SQL, too many operations).
-- **`operator`** — the people running the servers (a database/broker is down).
+- **`operator`** — the people running the servers (a server or upstream service is down).
 
 So a dead database pages the ops team, but your `TypeError` doesn't. 🙂
 
@@ -119,23 +119,20 @@ what.
 
 ## Catching tool errors yourself
 
-A capability reached through **`$std.io.call`** (a database, cache, queue, mail relay, or a
-box-direct local service) and `s3` **throw** when they fail. If you don't catch one it
-becomes the answer, and its `retryable` decides the status (a retryable `DB_DEADLOCK` →
-`503`, a permanent `DB_CONSTRAINT` → `4xx`). Or `try/catch` and turn it into your own
-friendly answer — now it's *your* error (add `retryable: true` to opt into `503`):
+`s3` (and any capability an embedder composes into their own binary) **throws** when it fails.
+If you don't catch one it becomes the answer, and its `retryable` decides the status (a
+retryable `S3_UPSTREAM` → `503`, a permanent `S3_FORBIDDEN` → `4xx`). Or `try/catch` and turn
+it into your own friendly answer — now it's *your* error (add `retryable: true` to opt into
+`503`):
 
 ```js
 function handler(ctx) {
   try {
-    $std.io.call("users", "execute", {
-      sql: "INSERT INTO users(email) VALUES($1)",
-      params: [ctx.email],
-    });
-    return json({ ok: true }, null);
+    const usage = $std.s3.usage({ prefix: "uploads/" });
+    return json({ bytes: usage.bytes }, null);
   } catch (e) {
     // this is YOUR error now — it passes through exactly as you write it
-    return json(null, { message: "could not save user", detail: e.message });
+    return json(null, { message: "could not read storage usage", detail: e.message });
   }
 }
 ```
@@ -156,8 +153,6 @@ Want to handle specific cases? Switch on `code`. Here's every code, by tool.
 | `SCRIPT_XOR_KEY`    | no    | caller | Request has both `script` and `key`, or neither — send exactly one (400). |
 | `SCRIPT_NOT_FOUND`  | no    | caller | The `key` isn't in the server's script registry (404).              |
 | `MALFORMED_REQUEST` | no    | caller | Body isn't valid JSON, has wrong field types, or is too large (400). |
-| `RESOURCE_NOT_FOUND` | no   | caller/developer | You called `$std.io.call` with a nickname **not in your request's `config.io` allowlist**, or one the operator never set up (400). |
-| `RESOURCE_KIND_MISMATCH` | no | operator | The nickname exists but is a different kind than the broker expected. Operator misconfig ⇒ 409. |
 
 ### The engine (`type: "runtime"`)
 
@@ -172,8 +167,6 @@ Want to handle specific cases? Switch on `code`. Here's every code, by tool.
 | `OVERLOADED`           | yes   | operator  | Server at capacity (bulkhead full) — back off, retry (503 + `Retry-After`, never 429).         |
 | `PARTITION_OVERLOADED` | yes   | caller    | This partition key hit its concurrency share (per-partition fairness) — retry (503, never 429). |
 | `QUOTA_EXCEEDED`       | yes   | caller    | Tenant over its plan's in-flight cap — retry as executions free up (503, never 429).           |
-| `EGRESS_UNAVAILABLE`   | yes   | operator  | An `$std.io.call` named a broker-resolved resource but the egress broker isn't configured or reachable (503).    |
-| `EGRESS_PROTOCOL`      | no    | operator  | The egress broker spoke the protocol wrong — operator misconfig (409).                        |
 | `INTERNAL`             | yes   | operator  | The robot's own fault (rare) — a 500 with `Retry-After`.                                        |
 
 ### Your script (`type: "script"`)
@@ -185,39 +178,10 @@ Want to handle specific cases? Switch on `code`. Here's every code, by tool.
 ### Tools (`type: "capability"`)
 
 A tool failure that reaches the top of the request (you didn't `try/catch` it) now
-**projects onto the status line** like any other error: a retryable code (`DB_DEADLOCK`,
-`REDIS_TIMEOUT`, …) → `503` + `Retry-After`; a permanent one (`DB_CONSTRAINT`,
-`S3_FORBIDDEN`, …) → `4xx`. (This changed from the old behaviour, where every tool error
+**projects onto the status line** like any other error: a retryable code (`S3_UPSTREAM`,
+…) → `503` + `Retry-After`; a permanent one (`S3_FORBIDDEN`, …) → `4xx`. (This changed from the old behaviour, where every tool error
 was `200` — a retry worker couldn't see the difference.) The `retry`/`owner` columns below
 are exactly what drives that status.
-
-> The tables below (`db`/`mail`/`redis`/`amq`/`auth`) are the **broker-serviced** capabilities you
-> reach with `$std.io.call("<nickname>", "<action>", …)` — the reference broker maps the nickname to one
-> of these kinds and returns these codes. A capability you compose yourself may define its own.
-
-**`db`** (from the database's `SqlState`):
-
-| `code`             | retry | owner     | When                                                                                                                                 |
-| ------------------ | ----- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `DB_SERIALIZATION` | yes   | operator  | Serialization failure — retry the transaction.                                                                                       |
-| `DB_DEADLOCK`      | yes   | operator  | Deadlock — retry.                                                                                                                    |
-| `DB_CONNECTION`    | yes   | operator  | Couldn't reach the database (drop, or can't connect).                                                                                |
-| `DB_CANCELED`      | yes   | operator  | Query canceled / server-side statement timeout.                                                                                      |
-| `DB_TIMEOUT`       | yes   | operator  | Query exceeded the client-side execution deadline (freed the thread even when the server-side timeout was lost through a pooler).    |
-| `DB_CIRCUIT_OPEN`  | yes   | operator  | Circuit breaker is open — the database keeps failing to connect, so jsbox fast-failed instead of waiting. Retry after the cool-down. |
-| `DB_CONSTRAINT`    | no    | developer | Broke a rule (unique/foreign-key/etc). `details.sqlstate`.                                                                           |
-| `DB_QUERY`         | no    | developer | Bad SQL.                                                                                                                             |
-| `DB_OP_LIMIT`      | no    | developer | Hit `max_ops`.                                                                                                                       |
-| `DB_ERROR`         | yes   | operator  | Anything else (fallback).                                                                                                            |
-
-**`mail`** (from the SMTP reply):
-
-| `code`           | retry | owner     | When                                         |
-| ---------------- | ----- | --------- | -------------------------------------------- |
-| `MAIL_TRANSIENT` | yes   | operator  | 4xx reply (greylisting, mailbox busy).       |
-| `MAIL_PERMANENT` | no    | developer | 5xx reply (rejected, bad address).           |
-| `MAIL_OP_LIMIT`  | no    | developer | Hit `max_ops`.                               |
-| `MAIL_ERROR`     | yes   | operator  | Anything else, incl. connect/TLS (fallback). |
 
 **`s3`:**
 
@@ -239,43 +203,14 @@ are exactly what drives that status.
 | `HTTP_OP_LIMIT`       | no    | developer | Hit `max_ops`.                  |
 | `HTTP_ERROR`          | yes   | operator  | Anything else (fallback).       |
 
-**`redis`:**
-
-| `code`             | retry | owner     | When                                  |
-| ------------------ | ----- | --------- | ------------------------------------- |
-| `REDIS_CONNECTION` | yes   | operator  | Couldn't reach Redis (or it dropped). |
-| `REDIS_TIMEOUT`    | yes   | operator  | A command timed out.                  |
-| `REDIS_OP_LIMIT`   | no    | developer | Hit `max_ops`.                        |
-| `REDIS_ERROR`      | yes   | operator  | Anything else (fallback).             |
-
-**`amq`** (RabbitMQ producer):
-
-| `code`                | retry | owner     | When                                      |
-| --------------------- | ----- | --------- | ----------------------------------------- |
-| `AMQ_CONNECTION`      | yes   | operator  | Couldn't reach the broker.                |
-| `AMQ_BATCH_TOO_LARGE` | no    | developer | Batch bigger than the amq resource's `max_batch`. |
-| `AMQ_OP_LIMIT`        | no    | developer | Hit `max_ops`.                            |
-| `AMQ_ERROR`           | yes   | operator  | Publish/protocol error (fallback).        |
-
-**`auth`** (OIDC/IAM identity). An invalid token is **not** an error — it comes back
-**in-band** as `{ ok: false, status, code: "AUTH_INVALID_TOKEN" }` (like `http`, never
-thrown). These codes are only for the failures `auth` **throws**:
-
-| `code`             | retry | owner     | When                                                                          |
-| ------------------ | ----- | --------- | ----------------------------------------------------------------------------- |
-| `AUTH_UNAVAILABLE` | yes   | operator  | Identity server unreachable / 5xx / timeout. `details.http_status`.           |
-| `AUTH_REQUEST`     | no    | operator  | Misconfig: bad endpoint, discovery failed, `introspect` without client creds. Operator misconfig ⇒ 409. |
-| `AUTH_OP_LIMIT`    | no    | developer | Hit `max_ops`.                                                                |
-
-**`io`** (the `$std.io.call` layer itself — the mux gate + the **box-direct** local path). These wrap a
-call regardless of which capability it targets:
+**`io`** (the `$std.io.call` channel a composed `CapabilityDef` rides — only present when an
+embedder registers one; the stock server has none). These wrap a call regardless of which
+capability it targets:
 
 | `code`                | retry | owner     | When                                                                              |
 | --------------------- | ----- | --------- | --------------------------------------------------------------------------------- |
-| `RESOURCE_NOT_FOUND`  | no    | developer | Called a nickname not in the request's `config.io` allowlist (rejected before egress). |
+| `RESOURCE_NOT_FOUND`  | no    | developer | Called a capability name that isn't registered and enabled for this run (rejected before egress). |
 | `IO_OP_LIMIT`         | no    | developer | Hit `max_ops` across all `$std.io.call`s in one run.                                   |
-| `IO_LOCAL_HTTP`       | yes   | operator  | A **box-direct** local endpoint answered with a non-2xx HTTP status.              |
-| `IO_TRANSPORT`        | yes   | operator  | Couldn't reach a box-direct local endpoint (connect failure, or over the deadline). |
 | `IO_SSRF_BLOCKED`     | no    | developer | A script-controlled capability's target failed the SSRF guard.                    |
 | `IO_ENFORCEMENT_FAILED` | no  | operator  | Capability enforcement couldn't be evaluated — the mux fails closed (denies).      |
 

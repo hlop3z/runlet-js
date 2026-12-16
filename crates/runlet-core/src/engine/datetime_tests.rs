@@ -17,7 +17,6 @@ fn run_profiled(script: &str, profile: Profile) -> String {
         sys_config: None,
         registry: None,
         enabled_io: &[],
-        egress: None,
         default_currency: None,
         max_ops: 4096,
         max_emit_kind_len: 64,

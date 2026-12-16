@@ -7,8 +7,7 @@
 //      part naive `http` code misses because it only checks `res.status`.
 //
 // Operator config (kept out of the handler — see docs/09-sys.md and docs/02-api.md):
-//   - config.allowed_hosts              must include the Hasura host (http is SSRF-guarded;
-//                                       no `config.io` entry needed — `http` is in-engine).
+//   - config.allowed_hosts              must include the Hasura host (http is SSRF-guarded).
 //   - config.sys.env.HASURA_ENDPOINT    e.g. "https://hasura.internal"
 //   - config.sys.env.HASURA_ADMIN_SECRET  (optional; omit when forwarding a user JWT)
 //   - config.modules_dir                must point at the folder holding this file, so

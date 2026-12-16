@@ -307,38 +307,6 @@ fn no_relaxation_exposed_ok() {
     );
 }
 
-/// A loopback-only box-direct binding (D8) passes the boot guard.
-#[test]
-fn local_resource_loopback_ok() {
-    let mut cfg = exposure_cfg(IpAddr::V4(Ipv4Addr::LOCALHOST), None, false);
-    drop(cfg.local_resources.insert(
-        "pricing".to_owned(),
-        super::LocalResource {
-            url: "http://127.0.0.1:8080".to_owned(),
-        },
-    ));
-    assert!(
-        cfg.check_exposure().is_ok(),
-        "a loopback box-direct binding is accepted"
-    );
-}
-
-/// A remote box-direct binding is refused (a remote logical target must go through a broker).
-#[test]
-fn local_resource_remote_fails_closed() {
-    let mut cfg = exposure_cfg(IpAddr::V4(Ipv4Addr::LOCALHOST), None, false);
-    drop(cfg.local_resources.insert(
-        "pricing".to_owned(),
-        super::LocalResource {
-            url: "http://93.184.216.34:8080".to_owned(),
-        },
-    ));
-    assert!(
-        cfg.check_exposure().is_err(),
-        "a remote box-direct binding must refuse to start"
-    );
-}
-
 /// Enables the contract sub-mode with all three required fields set (so the contract boot guard
 /// passes and only the principal-kind guard is under test).
 fn with_valid_contract(cfg: &mut Config) {

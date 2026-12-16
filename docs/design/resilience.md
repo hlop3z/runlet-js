@@ -7,6 +7,14 @@ Companion to [pooled-capabilities.md](pooled-capabilities.md).
 > fairness) live there. This note is the **rationale**: why each layer exists, the async-Rust
 > pitfalls it navigates, and the measured A/B results — the "why" a spec doesn't carry.
 
+> **Scope today.** The box no longer links a database driver or talks to an egress broker
+> (removed on `drop-egress-broker`). The **box-side** tiers are 1 (bulkhead), 2 (wall-clock
+> deadline, which bounds every outbound `http`/`s3` call) and 5 (partition fairness). Tiers 0, 3
+> and 4 (statement-timeout clamp, db connect breaker, pooler timeouts) and the db-flavored
+> measurements below are kept as **rationale** for whoever runs the database service behind
+> `http` — they are that service's concern, not the box's, and the harnesses that produced them
+> (`tests/stress_test.py`, the breaker arm of `tests/stress_breaker_esm.py`) were retired.
+
 ## The principle
 
 Enterprise-grade resilience for a timeout is never a single mechanism — it is **defense in
@@ -47,14 +55,14 @@ Tier 0 has two parts:
   role/database default — `ALTER ROLE app SET statement_timeout = '30s'`. It is applied to
   every backend at connection start, so it survives PgBouncer transaction mode and every
   pooler, and no client can escape it. This is the authoritative floor.
-- **jsbox clamp (code, defense-in-depth):** `fabricd`'s `max_statement_timeout_ms` (`0` =
+- **jsbox clamp (code, defense-in-depth; historical — formerly in the broker):** `max_statement_timeout_ms` (`0` =
   off). A `db` resource's `statement_timeout_ms` is clamped to it when the resource is
   resolved, and a resource value of `0` ("unlimited") becomes the ceiling. This guarantees
   jsbox never _sends_ an unbounded `SET`, which fully bounds direct connections and
   session-mode pooling. Behind a transaction-mode pooler the `SET` is best-effort, so the
   clamp there is belt-and-suspenders to the operator role default — not a replacement.
 
-The `statement_timeout_ms` lives on the operator-defined resource (in `fabricd`'s
+The `statement_timeout_ms` lived on the operator-defined resource (in the broker's
 `resources` table), not in the request — the sandboxed script cannot set it, and the caller
 of `/execute` only names a resource. The clamp is defense in depth: it lets the operator
 running the egress daemon guarantee a ceiling no resource definition can exceed, which
@@ -117,20 +125,17 @@ and bounded) counts consecutive connect failures; at `db_breaker_threshold` it t
 success closes the breaker, failure re-opens it — the `allow()` check re-arms the open
 window so only one caller probes while the rest keep fast-failing. State is a mutex-guarded
 map that **fails open** on lock poisoning (a breaker bug must never wedge the service).
-Opt-in via `db_breaker_threshold` in **`fabricd`'s config** (0 = off, the default) — the
-daemon owns the driver connections, so it owns the connect breaker, built once per daemon
-so trip state accumulates across the one-request sessions. Trips are exposed as
-`fabricd_db_breaker_trips_total` on the daemon's opt-in `metrics_listen` scrape endpoint
-(the counter is daemon-scoped, so it can't ride the per-session `Drain` metrics — and the
-box-side `runlet_db_breaker_trips_total` stays a zero placeholder). Implementation:
-`runlet-wire/src/breaker.rs`, gated in the `db` backend's connect path.
+It was opt-in via `db_breaker_threshold` in the broker's config (0 = off, the default) — the
+daemon owned the driver connections, so it owned the connect breaker. The breaker and the
+box-side `runlet_db_breaker_trips_total` placeholder were removed with the broker; a database
+service behind `http` should carry its own.
 
 This is deliberately a _connect_ breaker, not a per-query latency breaker — the failure it
 targets is a dead/unreachable target, where Tier 2's deadline already bounds a _slow_ live
-query. It is per-daemon like the bulkhead is per-pod: each `fabricd` learns the target's
+query. It is per-daemon like the bulkhead is per-pod: each daemon learns the target's
 health independently, the right granularity since connect failures are observed locally.
 
-Measured with `tests/stress_breaker_esm.py` (16 concurrent against a black-holed DB whose TCP SYN
+Measured (historical harness, since retired; 16 concurrent against a black-holed DB whose TCP SYN
 is dropped so every connect pays the 5 s timeout; bulkhead sized to concurrency so the
 breaker is the only variable):
 
@@ -237,9 +242,9 @@ The Tier 2 design is where async-DB code most commonly goes wrong. The rules it 
    isolated to a blocking task — any async refactor must respect this and keep the JS context
    off the async boundary.
 
-## Validation: A/B stress testing (`tests/stress_test.py`)
+## Validation: A/B stress testing (historical)
 
-The model is measured, not trusted on reasoning alone. `tests/stress_test.py` manages the server
+The model is measured, not trusted on reasoning alone. The (since-retired) `tests/stress_test.py` managed the server
 lifecycle itself (one variant at a time, so config is the only variable), floods `/execute`
 with concurrent slow queries through PgBouncer, and interleaves a "victim" — a well-behaved
 partition's normal fast query — to measure noisy-neighbor impact.

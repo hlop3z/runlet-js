@@ -4,10 +4,7 @@
 //! so tests exercise deterministic scripts / pre-execution gates — tenant-scoped egress
 //! resolution is covered in `fabric_backends::resources`.
 
-use super::{
-    AppState, ExecRequest, RequestConfig, RequestIo, TrustedRuntime, default_context, execute,
-};
-use crate::broker::BrokerTransport;
+use super::{AppState, ExecRequest, RequestConfig, TrustedRuntime, default_context, execute};
 use crate::config::TrustedHeaders;
 use crate::events::{Event, Sink};
 use crate::quota::{PlanLimit, TenantQuota};
@@ -51,9 +48,6 @@ fn state(gate: HashMap<String, String>, quota: Option<TenantQuota>) -> AppState 
         error_debug: false,
         limiter: Arc::new(Semaphore::new(8)),
         partition_limiter: None,
-        transport: BrokerTransport::None,
-        local_resources: Arc::new(HashMap::new()),
-        local_client: reqwest::Client::new(),
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: 8,
         access_token: None,
@@ -239,11 +233,11 @@ async fn missing_tenant_is_forbidden() {
 }
 
 /// A member lacking the entitlement a requested capability needs is rejected `403` (before the
-/// capability — and before the missing broker — is reached).
+/// capability is reached).
 #[tokio::test]
 async fn member_without_entitlement_is_forbidden() {
     let mut gate = HashMap::new();
-    drop(gate.insert("db".to_owned(), "db.write".to_owned()));
+    drop(gate.insert("http".to_owned(), "http.call".to_owned()));
     let app = state(gate, None);
     let hdrs = headers(&[
         ("x-workspace-id", "ws_a"),
@@ -251,7 +245,7 @@ async fn member_without_entitlement_is_forbidden() {
         ("x-user-entitlements", "mail.send"),
     ]);
     let config = RequestConfig {
-        io: RequestIo(vec!["db".to_owned()]),
+        allowed_hosts: vec!["example.com".to_owned()],
         ..RequestConfig::default()
     };
     assert_eq!(run(&app, hdrs, config).await, StatusCode::FORBIDDEN);

@@ -120,22 +120,10 @@ pub(crate) struct UsageBody {
 /// Operation counts per capability for one request.
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct CapabilityOps {
-    /// `db` operations.
-    pub(crate) db: usize,
-    /// `mongo` operations.
-    pub(crate) mongo: usize,
-    /// `http` (`api`) requests.
+    /// `http` requests.
     pub(crate) http: usize,
-    /// `mail` operations.
-    pub(crate) mail: usize,
     /// `s3` operations.
     pub(crate) s3: usize,
-    /// `redis` operations.
-    pub(crate) redis: usize,
-    /// `amq` operations.
-    pub(crate) amq: usize,
-    /// `auth` operations.
-    pub(crate) auth: usize,
 }
 
 /// Per-request decision — `allowed` when the request ran, or `denied` with a machine-readable

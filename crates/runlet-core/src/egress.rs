@@ -1,8 +1,101 @@
-//! The [`Egress`] I/O port, re-exported from [`runlet_wire`].
+//! The [`Egress`] port — the backend seam a registered [`crate::CapabilityDef`] binds.
 //!
-//! The trait and its tagged-error result now live in the shared `runlet-wire` crate so the
-//! driver host (`fabric-backends`, eventually `fabricd`) can implement them without linking the
-//! sandbox. The engine seam (`engine::inject_egress`) and the public surface (`crate::Egress`)
-//! continue to reach them through this path. See `docs/design/resource-egress.md`.
+//! A capability's JS wrapper routes every op through `$std.io.call(name, action, payload)`; the
+//! capability mux forwards `(name, action, payload_json)` to the backend registered under `name`
+//! and surfaces the string result, or maps an [`EgressError`] into the same `__runlet`
+//! tagged-error JSON a built-in capability throws, so the engine's error-classification path
+//! consumes it unchanged. Backends are always in-process (see `docs/design/composable-core.md`).
 
-pub use runlet_wire::egress::{Egress, EgressError};
+use serde_json::Value;
+
+use crate::errors::{self, DynamicFault, ErrorOwner};
+
+/// Consumer-supplied I/O egress.
+///
+/// The implementation maps a logical `name` (e.g. `"orders-db"`) to a concrete backend from
+/// operator config the sandbox never sees, performs the I/O, and returns the result as a JSON
+/// string (`Ok`) or a [`EgressError`] (`Err`). `Send + Sync` because the pooled runtime is
+/// shared across threads.
+pub trait Egress: Send + Sync {
+    /// Performs one egress call.
+    ///
+    /// `name` is the logical egress, `action` the operation (e.g. `"query"`), and
+    /// `payload_json` the script's JSON-encoded arguments (untrusted). Returns the JSON result
+    /// string on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`EgressError`] when the backend call fails; the engine renders it into the
+    /// `__runlet` tagged error the JS wrapper throws (surfaced to the script as a thrown
+    /// capability error).
+    fn call(&self, name: &str, action: &str, payload_json: &str) -> Result<String, EgressError>;
+}
+
+/// A failed [`Egress::call`], carrying the fields of the `__runlet` error tag.
+///
+/// `source` should be a known capability tag (`"db"`, `"mongo"`, …) so the engine classifies
+/// the throw as a capability error; an unrecognized source degrades to a script error.
+#[derive(Debug, Clone)]
+pub struct EgressError {
+    /// Stable machine code (e.g. `"DB_TIMEOUT"`).
+    pub code: String,
+    /// Human-safe cause (surfaced gated, in `debug.raw`).
+    pub message: String,
+    /// Originating capability/source tag (`"db"`, `"mail"`, …).
+    pub source: String,
+    /// Structured, ungated machine context (e.g. `{"sqlstate":"40001"}`). Boxed to keep the
+    /// error small (`clippy::result_large_err`) since it rides in a `Result` across the trait.
+    pub details: Option<Box<Value>>,
+    /// Retry hint.
+    pub retryable: bool,
+    /// Responsible owner; defaults to [`ErrorOwner::Operator`].
+    pub owner: ErrorOwner,
+}
+
+impl EgressError {
+    /// Builds an error from a source/code/message, defaulting `retryable` to `false`, `owner`
+    /// to [`ErrorOwner::Operator`], and `details` to none.
+    #[must_use]
+    pub fn new<S, C, M>(source: S, code: C, message: M) -> Self
+    where
+        S: Into<String>,
+        C: Into<String>,
+        M: Into<String>,
+    {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            source: source.into(),
+            details: None,
+            retryable: false,
+            owner: ErrorOwner::Operator,
+        }
+    }
+
+    /// Marks the error retryable (builder-style).
+    #[must_use]
+    pub const fn retryable(mut self) -> Self {
+        self.retryable = true;
+        self
+    }
+
+    /// Sets the responsible owner (builder-style).
+    #[must_use]
+    pub const fn owner(mut self, owner: ErrorOwner) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    /// Renders this error as the `__runlet` tagged-error JSON the JS wrapper throws.
+    #[must_use]
+    pub fn to_tag_json(&self) -> String {
+        errors::dynamic_fault_json(&DynamicFault {
+            error: &self.message,
+            code: &self.code,
+            retryable: self.retryable,
+            owner: self.owner,
+            source: &self.source,
+            details: self.details.as_deref(),
+        })
+    }
+}

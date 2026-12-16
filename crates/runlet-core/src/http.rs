@@ -345,33 +345,6 @@ fn bypass_host_set(allowed: &[String]) -> HashSet<String> {
         .collect()
 }
 
-/// Validates a **box-direct local-egress** binding URL (byo-capabilities D8) targets loopback only.
-///
-/// Reuses the `http` guard's scheme check plus the shared IP classifier
-/// ([`ssrf::require_private_target`]), so one policy governs both script-controlled `http` targets
-/// and operator-declared box-direct bindings. A remote target is rejected (it must go through a
-/// broker).
-///
-/// # Errors
-///
-/// Returns an error if the URL is unparseable, uses a non-http(s) scheme, has no host, or the host
-/// is (or resolves to) any public address.
-pub fn check_local_egress_url(url: &str) -> Result<(), String> {
-    let parsed =
-        reqwest::Url::parse(url).map_err(|err| format!("invalid box-direct url '{url}': {err}"))?;
-    if !is_scheme_allowed(parsed.scheme()) {
-        return Err(format!(
-            "box-direct url scheme '{}' is not allowed (only http/https)",
-            parsed.scheme()
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| format!("box-direct url has no host: {url}"))?;
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    ssrf::require_private_target(host, port)
-}
-
 /// Extracts the host from a URL (privacy: no path/query). Used for metrics only.
 fn extract_host(url: &str) -> String {
     reqwest::Url::parse(url)

@@ -1,9 +1,7 @@
 name: Integration
 
 # The box-only, self-contained live suite (tests/test_simple.py). The box links no
-# network driver and needs no `fabricd` sidecar or `../fabricd` checkout: the only
-# backend is a local httpbin for the HTTP `api` tests (real-driver conformance lives
-# in the `fabricd` repo, asserted against this repo's `runlet-wire` contract). The
+# network driver: the only backend is a local httpbin for the HTTP `api` tests. The
 # Python harness starts its own server (cargo run) and self-skips anything it can't
 # probe. Runs on every PR/push AND is reused as a release gate (`workflow_call`) so an
 # image can never ship without the end-to-end suite passing.
@@ -38,9 +36,7 @@ jobs:
         with:
           python-version: "3.x"
 
-      # The box's ONLY test backend: a local httpbin for the HTTP `api` tests. The
-      # driver backends (Postgres/CockroachDB/NATS/…) moved to the `fabricd` repo with
-      # the driver-conformance suite, so they are not started — and not needed — here.
+      # The box's ONLY test backend: a local httpbin for the HTTP `api` tests.
       - name: Start httpbin
         run: docker compose up -d --wait httpbin
 

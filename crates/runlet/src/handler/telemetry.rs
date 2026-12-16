@@ -19,14 +19,11 @@ use opentelemetry::trace::{Status, TraceContextExt as _};
 use runlet_core::engine::{EngineError, ExecOutcome, LogEntry};
 use runlet_core::host::{ExecMetrics, Outcome};
 use runlet_core::metrics::{Capability, Metrics};
-use runlet_wire::BackendMetrics;
 
 use crate::events::{AuditBody, CapabilityOps, Event, EventBody, LogBody, UsageBody};
 use crate::identity::{RunMode, TrustedIdentity};
 
-use super::{
-    AppState, EgressMetrics, Meta, RespCfg, engine_error_response, io_count, success_response,
-};
+use super::{AppState, Meta, RespCfg, engine_error_response, io_count, success_response};
 
 /// Adapts an axum [`HeaderMap`] to the `OTel` [`Extractor`] interface so the W3C
 /// `traceparent`/`tracestate` propagator can read the incoming trace context.
@@ -120,13 +117,10 @@ pub(crate) fn record_span_outcome(outcome: &str) {
 /// gauges (bulkhead permits read off the semaphore).
 pub(crate) async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
     let available = state.limiter.available_permits();
-    // The db circuit breaker moved to the broker (it owns the driver connections now); the box
-    // reports zero trips, keeping the `runlet_db_breaker_trips_total` series present when the breaker is off.
-    let trips = 0_u64;
     let cache = state.host.bytecode_cache_stats();
     let mut body = state
         .metrics
-        .render(available, state.bulkhead_capacity, trips, cache);
+        .render(available, state.bulkhead_capacity, cache);
     // Usage/audit drop counter — an SLO/alert signal, not a routine backpressure gauge
     // (billing-grade-event-hop / D4): the precious channel uses bounded block-with-timeout, so any
     // increment means a usage/audit event was dropped after waiting for capacity — a genuine
@@ -180,14 +174,8 @@ pub(crate) async fn emit_executed(
     };
     let (tenant, user, plan) = identity_fields(identity);
     let ops = CapabilityOps {
-        db: io_count(&meta.io, "db"),
-        mongo: io_count(&meta.io, "mongo"),
         http: io_count(&meta.io, "http"),
-        mail: io_count(&meta.io, "mail"),
         s3: io_count(&meta.io, "s3"),
-        redis: io_count(&meta.io, "redis"),
-        amq: io_count(&meta.io, "amq"),
-        auth: io_count(&meta.io, "auth"),
     };
     let usage = EventBody::Usage(UsageBody {
         outcome: outcome.to_owned(),
@@ -271,7 +259,7 @@ impl LogPolicy {
 /// diagnostic logs to the tenant (live mode, §2), and mirrors them on the response when the trusted
 /// gateway requested capture (§3, both success and error paths).
 pub(crate) async fn build_response(
-    result: Result<(Result<Outcome, EngineError>, EgressMetrics), task::JoinError>,
+    result: Result<Result<Outcome, EngineError>, task::JoinError>,
     base_meta: Meta,
     cfg: RespCfg,
     state: &AppState,
@@ -282,8 +270,8 @@ pub(crate) async fn build_response(
     // Record latency for every execution that ran (shed/rejected requests return earlier).
     metrics.observe_execution(base_meta.exec_time_us);
     match result {
-        Ok((Ok(exec), egress)) => {
-            record_capability_latencies(metrics, &exec.metrics, &egress.backend);
+        Ok(Ok(exec)) => {
+            record_capability_latencies(metrics, &exec.metrics);
             // Surface the declarative `emit(kind, value)` effects and — when captured — the diagnostic
             // `logs` on the response, on both the success and error paths (capture-on-failure).
             let Outcome {
@@ -292,7 +280,7 @@ pub(crate) async fn build_response(
                 logs,
                 metrics: exec_metrics,
             } = exec;
-            let meta = base_meta.with_metrics(exec_metrics, egress);
+            let meta = base_meta.with_metrics(exec_metrics);
             // Stream the captured logs to the tenant (live mode only, §2/OQ1) before shaping the
             // response — a test/playground run never enters the live stream.
             stream_logs(state, identity, &meta, &logs, policy.mode);
@@ -313,7 +301,7 @@ pub(crate) async fn build_response(
                 }
             }
         }
-        Ok((Err(engine_err), _backend)) => {
+        Ok(Err(engine_err)) => {
             let outcome = engine_error_outcome(&engine_err);
             emit_executed(state, identity, &base_meta, outcome).await;
             metrics.record_engine_error(&engine_err);
@@ -373,34 +361,11 @@ pub(crate) fn stream_logs(
 
 /// Feeds every per-op duration from a finished execution into its capability's latency
 /// histogram, so `/metrics` can show which downstream is slow, not just total exec time.
-/// `http`/`s3` come from the engine outcome; the driver-backed capabilities from the adapter.
-pub(crate) fn record_capability_latencies(
-    metrics: &Metrics,
-    exec: &ExecMetrics,
-    backend: &BackendMetrics,
-) {
-    for metric in &backend.db {
-        metrics.observe_op(Capability::Db, metric.duration_us());
-    }
-    for metric in &backend.mongo {
-        metrics.observe_op(Capability::Mongo, metric.duration_us());
-    }
+pub(crate) fn record_capability_latencies(metrics: &Metrics, exec: &ExecMetrics) {
     for metric in &exec.http {
         metrics.observe_op(Capability::Http, metric.duration_us());
     }
-    for metric in &backend.mail {
-        metrics.observe_op(Capability::Mail, metric.duration_us());
-    }
     for metric in &exec.s3 {
         metrics.observe_op(Capability::S3, metric.duration_us());
-    }
-    for metric in &backend.redis {
-        metrics.observe_op(Capability::Redis, metric.duration_us());
-    }
-    for metric in &backend.amq {
-        metrics.observe_op(Capability::Amq, metric.duration_us());
-    }
-    for metric in &backend.auth {
-        metrics.observe_op(Capability::Auth, metric.duration_us());
     }
 }

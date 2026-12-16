@@ -3,8 +3,7 @@
 # Runs the real gate (plain `cargo clippy`, NOT --all-targets) for each in-engine capability
 # plus the no-capability build. Post composable-capability-core the core exposes exactly two
 # capability features — `http` and `s3` (the driver-backed capabilities moved to the
-# `runlet-caps` preset crate and are no longer cargo features). fabric-backends (fabricd repo)
-# is featureless and not swept.
+# `runlet-caps` preset crate and are no longer cargo features).
 set -e
 for f in NONE http s3; do
   if [ "$f" = "NONE" ]; then

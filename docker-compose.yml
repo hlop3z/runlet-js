@@ -5,10 +5,7 @@ services:
   # a localhost/LAN target (SSRF private-IP block) — the harness-generated test config
   # sets it. In-network URL: http://httpbin:8080, host: http://localhost:8095.
   #
-  # This is the box's ONLY test backend. The driver backends (Postgres, PgBouncer,
-  # CockroachDB, NATS, Redis, RabbitMQ, Keycloak, ZITADEL) moved to the `fabricd` repo
-  # along with the driver-conformance suite — the box links no driver and tests none.
-  # See fabricd's docker-compose.yml + docs/driver-conformance.md.
+  # This is the box's ONLY test backend — the box links no driver and tests none.
   httpbin:
     image: mccutchen/go-httpbin
     ports:

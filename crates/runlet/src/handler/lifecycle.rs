@@ -6,7 +6,6 @@ use std::time::Instant;
 
 use axum::response::Response as AxumResponse;
 use serde_json::value::RawValue;
-use tokio::runtime::Handle;
 use tokio::task;
 
 use runlet_core::engine::{EngineError, ExecOutcome};
@@ -15,15 +14,14 @@ use runlet_core::host::Outcome;
 use runlet_core::metrics::Metrics;
 use runlet_core::sandbox;
 
-use crate::broker::connect_session;
 use crate::identity::TrustedIdentity;
 
 use super::{
-    AppState, BatchEnv, BatchItem, EgressMetrics, Envelope, ExecuteBlocking, Meta, RAW_NULL,
-    RenderedItem, base_error_meta, batch_item_authz, batch_item_quota, build_shared_context,
+    AppState, BatchEnv, BatchItem, Envelope, ExecuteBlocking, Meta, RAW_NULL, RenderedItem,
+    base_error_meta, batch_item_authz, batch_item_quota, build_shared_context,
     context_with_reserved, emit_denied, emit_executed, engine_error_outcome, execute_blocking,
     projected_error_response, record_capability_latencies, render_error_item, request_error,
-    resolve_script, session_error_envelope, wire_init,
+    resolve_script,
 };
 
 /// The outcome of a `before`/`after` lifecycle invocation: the extracted handler `data` on success
@@ -109,31 +107,6 @@ pub(crate) async fn run_lifecycle_phase(ctx: LifecycleCtx<'_>) -> LifecyclePhase
         Err(envelope) => return LifecyclePhase::Failure(*envelope),
     };
 
-    let broker_names = config.io.broker_names(&state.local_resources);
-    let session = if broker_names.is_empty() {
-        None
-    } else {
-        let tenant = identity.and_then(|trusted| trusted.tenant.as_deref());
-        let actor = identity.and_then(|trusted| trusted.user.as_deref());
-        let principal_kind = identity.and_then(|trusted| trusted.principal_kind.as_deref());
-        let on_behalf_of = identity.and_then(|trusted| trusted.on_behalf_of.as_deref());
-        let init = wire_init(
-            broker_names,
-            state.engine_cfg.timeout(),
-            tenant,
-            actor,
-            principal_kind,
-            on_behalf_of,
-        );
-        match connect_session(&state.transport, &init).await {
-            Ok(conn) => Some(conn),
-            Err(err) => {
-                emit_denied(state, identity, trace_id, "EGRESS_UNAVAILABLE", None).await;
-                return LifecyclePhase::Failure(session_error_envelope(err));
-            }
-        }
-    };
-
     // A lifecycle phase runs alone; acquire only the global bulkhead permit (protects blocking
     // threads), not the batch's fair-share gate.
     let _global = Arc::clone(&state.limiter).acquire_owned().await.ok();
@@ -141,25 +114,12 @@ pub(crate) async fn run_lifecycle_phase(ctx: LifecycleCtx<'_>) -> LifecyclePhase
     let start = Instant::now();
     let result = execute_blocking(ExecuteBlocking {
         host: state.host.clone(),
-        handle: Handle::current(),
-        timeout: state.engine_cfg.timeout(),
-        session,
-        local_resources: Arc::clone(&state.local_resources),
-        local_client: state.local_client.clone(),
         source,
         context_json,
         config,
         cache_ns: partition.map(str::to_owned),
         log_floor: None,
         default_currency: state.default_currency.clone(),
-        // Same trusted tenant fed to the broker's `WireInit`; forwarded box-direct as a header.
-        tenant: identity.and_then(|trusted| trusted.tenant.as_deref().map(str::to_owned)),
-        principal_kind: identity
-            .and_then(|trusted| trusted.principal_kind.as_deref().map(str::to_owned)),
-        on_behalf_of: identity
-            .and_then(|trusted| trusted.on_behalf_of.as_deref().map(str::to_owned)),
-        // Trusted acting subject, forwarded box-direct as the `X-Runlet-Actor` header (who).
-        actor: identity.and_then(|trusted| trusted.user.as_deref().map(str::to_owned)),
     })
     .await;
 
@@ -180,16 +140,16 @@ pub(crate) async fn run_lifecycle_phase(ctx: LifecycleCtx<'_>) -> LifecyclePhase
 pub(crate) async fn lifecycle_outcome(
     state: &AppState,
     identity: Option<&TrustedIdentity>,
-    result: Result<(Result<Outcome, EngineError>, EgressMetrics), task::JoinError>,
+    result: Result<Result<Outcome, EngineError>, task::JoinError>,
     base_meta: Meta,
 ) -> LifecyclePhase {
     let metrics: &Metrics = &state.metrics;
     let cfg = state.resp_cfg();
     metrics.observe_execution(base_meta.exec_time_us);
     match result {
-        Ok((Ok(exec), egress)) => {
-            record_capability_latencies(metrics, &exec.metrics, &egress.backend);
-            let meta = base_meta.with_metrics(exec.metrics, egress);
+        Ok(Ok(exec)) => {
+            record_capability_latencies(metrics, &exec.metrics);
+            let meta = base_meta.with_metrics(exec.metrics);
             match exec.result {
                 ExecOutcome::Success(js_json) => {
                     emit_executed(state, identity, &meta, "success").await;
@@ -217,7 +177,7 @@ pub(crate) async fn lifecycle_outcome(
                 }
             }
         }
-        Ok((Err(engine_err), _egress)) => {
+        Ok(Err(engine_err)) => {
             let outcome = engine_error_outcome(&engine_err);
             emit_executed(state, identity, &base_meta, outcome).await;
             metrics.record_engine_error(&engine_err);

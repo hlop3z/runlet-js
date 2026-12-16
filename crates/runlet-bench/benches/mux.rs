@@ -1,7 +1,7 @@
 //! Microbenchmark: the capability-mux hot path (`composable-capability-core`).
 //!
-//! The registry mux adds, per `io.call`, one `HashMap<name, Route>` lookup + a short
-//! `Option::or` fallback chain on top of the pre-existing dynamic `Egress` dispatch
+//! The registry mux adds, per `io.call`, one `HashMap<name, Route>` lookup on top of the
+//! dynamic `Egress` dispatch
 //! (`CapabilityRegistry::dispatch`). This bench drives the **real** `LogicHost` through the public
 //! API and measures the per-`io.call` cost against a no-op backend, so the mux overhead can be
 //! read as the delta between handlers that make 0, 1, and 10 `io.call`s.
@@ -61,7 +61,11 @@ fn build_host() -> LogicHost {
 
 /// Runs one invocation of `script` on the warm host and black-boxes the outcome.
 fn run_once(host: &LogicHost, script: &str) {
-    let outcome = host.run(Invocation::inline(script, "{\"n\":1}").caps(CapabilitySet::NONE));
+    let caps = CapabilitySet {
+        io: &["noop"],
+        ..CapabilitySet::NONE
+    };
+    let outcome = host.run(Invocation::inline(script, "{\"n\":1}").caps(caps));
     black_box(outcome.unwrap_or_else(|_err| unreachable!("invocation must run")));
 }
 
@@ -88,11 +92,10 @@ fn bench_mux(crit: &mut Criterion) {
           typeof $std.env, typeof $std.secrets]; \
         return json([a, b, d, force]); }";
     // One io.call routed through the mux to the no-op backend.
-    const ONE_CALL: &str =
-        "function handler(ctx) { io.call('noop', 'ping', { x: ctx.n }); return json(ctx.n + 1); }";
+    const ONE_CALL: &str = "function handler(ctx) { $std.io.call('noop', 'ping', { x: ctx.n }); return json(ctx.n + 1); }";
     // Ten io.calls — the per-call cost read off the slope vs ONE_CALL / BASELINE.
     const TEN_CALLS: &str = "function handler(ctx) { \
-        for (var i = 0; i < 10; i++) { io.call('noop', 'ping', { x: i }); } \
+        for (var i = 0; i < 10; i++) { $std.io.call('noop', 'ping', { x: i }); } \
         return json(ctx.n + 1); }";
 
     let mut group = crit.benchmark_group("mux");

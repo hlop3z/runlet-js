@@ -1,14 +1,8 @@
 //! Shared sandbox utilities: input-size validation, the script-error JSON helper, and the
 //! metric-collection apparatus.
 //!
-//! The generic [`Collector`] + its helpers moved to `runlet-wire` (shared with the driver
-//! backends); they are re-exported here under `crate::sandbox` for the in-engine capabilities
-//! (`http`/`s3`) and the engine's metric drain, so those call sites stay unchanged.
-
-// The metric apparatus is used only by the in-engine capabilities (`http`/`s3`); a build without
-// them (incl. a deterministic-only core) links none of it.
-#[cfg(any(feature = "http", feature = "s3"))]
-pub(crate) use runlet_wire::metrics::{Collector, check_op_limit, drain, new_collector, record};
+//! The generic [`Collector`] + its helpers back the in-engine capabilities (`http`/`s3`) and the
+//! engine's metric drain; a build without them (incl. a deterministic-only core) links none of it.
 
 /// Builds a JSON error string: `{"error": "message"}`.
 ///
@@ -45,3 +39,57 @@ pub fn validate_input_sizes(
     }
     Ok(())
 }
+
+/// The per-execution metric apparatus used only by the in-engine capabilities (`http`/`s3`).
+#[cfg(any(feature = "http", feature = "s3"))]
+mod collector {
+    use std::sync::{Arc, Mutex};
+
+    use serde::Serialize;
+
+    /// Generic metrics collector — a per-execution buffer of capability operation metrics.
+    pub(crate) type Collector<T> = Arc<Mutex<Vec<T>>>;
+
+    /// Creates a new empty metrics collector.
+    #[must_use]
+    pub(crate) fn new_collector<T>() -> Collector<T> {
+        Arc::new(Mutex::new(Vec::new()))
+    }
+
+    /// Pushes a metric into the collector.
+    pub(crate) fn record<T>(collector: &Collector<T>, metric: T) {
+        if let Ok(mut vec) = collector.lock() {
+            vec.push(metric);
+        }
+    }
+
+    /// Extracts all collected metrics, returning an empty vec if unavailable.
+    #[must_use]
+    pub(crate) fn drain<T: Clone>(collector: Option<&Collector<T>>) -> Vec<T> {
+        collector
+            .and_then(|coll| coll.lock().ok().map(|guard| guard.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Checks if the operation count exceeds the per-execution limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-safe message when the collector already holds `max_ops` metrics.
+    pub(crate) fn check_op_limit<T: Serialize>(
+        collector: &Collector<T>,
+        max_ops: usize,
+    ) -> Result<(), String> {
+        if let Ok(vec) = collector.lock()
+            && vec.len() >= max_ops
+        {
+            return Err(format!(
+                "too many operations: limit is {max_ops} per execution"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(feature = "http", feature = "s3"))]
+pub(crate) use collector::{Collector, check_op_limit, drain, new_collector, record};

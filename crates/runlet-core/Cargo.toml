@@ -12,14 +12,10 @@ categories.workspace = true
 
 # ── Always-compiled core (engine, sandbox, $sys, decimal, host) ──
 # These pull no network driver, so a deterministic-only consumer can depend on the crate
-# with `default-features = false` and link none of the heavy I/O stacks below. The driver
-# capabilities now live in `fabric-backends`; this crate keeps only their JS wrappers
-# (`inject_wrapper` + `js/*.js`) and the engine seam. See docs/design/resource-egress.md.
+# with `default-features = false` and link none of the heavy I/O stacks below. User-composed
+# capabilities bind an in-process `Egress` backend via `CapabilityDef` (see
+# docs/design/composable-core.md).
 [dependencies]
-# The shared egress-port contract: the `Egress` trait, the error taxonomy (`ErrorOwner`/`Fault`/
-# the `__runlet` tag), the circuit breaker, and the metric collector — re-exported from `egress`/
-# `errors`/`breaker`/`sandbox` so the engine seam and the in-engine capabilities use them.
-runlet-wire = { path = "../runlet-wire" }
 crossbeam-queue.workspace = true
 rquickjs.workspace = true
 serde.workspace = true
@@ -44,16 +40,15 @@ minijinja.workspace = true
 moka.workspace = true
 
 # ── Optional, per-capability deps ──
-# Only `http`/`s3` stay in-engine (one is SSRF-guarded, the other is pure SigV4 signing), and
-# both use `reqwest`; the driver-backed capabilities moved to `fabric-backends`, so their driver
-# crates are gone from here.
+# Only `http`/`s3` are in-engine (one is SSRF-guarded, the other is SigV4 signing), and both use
+# `reqwest`.
 reqwest = { workspace = true, optional = true }
 
 # ── Capability features ──
 # The core exposes exactly two capability features — `http` (SSRF-guarded) and `s3` (pure
 # SigV4 signing) — the only two in-engine, code-carrying capabilities. Driver-backed capabilities
-# are user-composed as `CapabilityDef`s (no cargo feature: registration replaces feature gating) or
-# serviced over `io.call` by a broker; the box ships none (byo-capabilities). A deterministic-only
+# are user-composed as `CapabilityDef`s (no cargo feature: registration replaces feature gating);
+# the box ships none. A deterministic-only
 # host builds with `default-features = false` and links nothing here. `runlet` enables `full`.
 [features]
 default = ["full"]

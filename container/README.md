@@ -87,32 +87,19 @@ function handler(ctx) {
 }
 ```
 
-Open the file in VS Code (or any TypeScript-aware editor) and `s3.`, `db.`,
+Open the file in VS Code (or any TypeScript-aware editor) and `$std.`, `$`,
 `ctx.`, etc. autocomplete; mistakes are flagged inline. Nothing is compiled —
 jsbox runs your `.js` as-is in QuickJS; `tsconfig.json` is editor-only
 (`noEmit`). Keep one handler script per file at the top level (each declares a
 global `handler`). The `tests/` examples are excluded for that reason.
 
-> `http`, `db`, `mail`, and `s3` are typed as always-present for convenience, but
-> at runtime each exists only when the request enables it — guard optional ones
-> with `typeof`. `http` is enabled by `config.allowed_hosts` and `s3` by
-> `config.s3`; the driver-backed capabilities are enabled by naming a resource
-> in `config.io` (next section).
-
-## Driver capabilities need the egress broker
-
-`db`, `mongo`, `mail`, `redis`, `amq`, and `auth` are brokered: the request names a
-**logical resource** — e.g. `"config": {"io": {"db": ["local-db"]}}` — and the
-egress broker (reference implementation: `fabricd`) resolves that name against its own credential table and performs
-the I/O. Endpoints and passwords never appear in the request or in the box.
-
-- Copy the fabricd repo's `fabricd.example.json` → `fabricd.json` (gitignored)
-  and fill in real values; run `fabricd` (from
-  [github.com/hlop3z/fabricd](https://github.com/hlop3z/fabricd)) next to the box
-  (see the commented service in `docker-compose.yml` and
-  [docs/deployment.md §5](../docs/deployment.md)).
-- Without a broker, a request naming a driver resource gets
-  `503 EGRESS_UNAVAILABLE`. Deterministic scripts, `http`, and `s3` need no broker.
+> `$std.http` and `$std.s3` are typed as always-present for convenience, but at
+> runtime each exists only when the request enables it — guard optional ones with
+> `typeof`. `http` is enabled by `config.allowed_hosts` and `s3` by `config.s3`.
+> To reach a database or other service, run it (or a small HTTP adapter in front
+> of it) next to the box and allowlist it — e.g. `"allowed_hosts": ["localhost:8000"]`
+> — then call it with `$std.http`. Credentials stay in that service, never in the
+> request.
 
 ## Notes
 

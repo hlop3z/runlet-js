@@ -23,13 +23,8 @@
  * `$std.emit`). A curated few are also mirrored to bare globals for the highest-frequency calls:
  * `$` (= `$std.money`), `json`, `log`, and `emit` — each the *same object* as its `$std` member.
  *
- * **Capabilities are opt-in.** The box ships three built-ins. `$std.io` (logical
- * egress) exists when the request lists a resource name in `config.io` — a
- * **flat allowlist** of logical names, e.g. `"io": ["orders", "cache"]`; call a
- * named resource with `$std.io.call(name, action, payload)`. Each name is an
- * operator-defined resource resolved box-direct or by a broker — the request
- * never carries endpoints or credentials. The in-engine capabilities keep their
- * own config: `$std.http` exists when `config.allowed_hosts` is non-empty, `$std.s3` when
+ * **Capabilities are opt-in.** The box ships two built-ins, each enabled by its own
+ * config: `$std.http` exists when `config.allowed_hosts` is non-empty, `$std.s3` when
  * `config.s3` is present. Otherwise the member is `undefined` (e.g.
  * `typeof $std.s3 === "undefined"`). They are typed here as
  * always-present for convenient autocomplete; guard with `typeof` if a
@@ -966,19 +961,20 @@ type SysEnv = { readonly [key: string]: string | undefined };
 type SysSecrets = { readonly [key: string]: SysSecret };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// `$std.io` — operator-named logical egress (present when `config.io` lists a name)
+// `$std.io` — the channel composed capabilities ride (present only when one is enabled)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Logical egress: call an operator-named resource (a nickname from the `config.io` allowlist) by
- * `name`. The box is kind-blind — the script never sees an endpoint or a credential; the broker (or
- * a box-direct binding) resolves the name. Present only when `config.io` is non-empty.
+ * The in-process channel a composed capability (a `CapabilityDef` an embedder compiled into their
+ * own binary) routes through: `name` is the capability, served by the backend registered under it.
+ * Present only when the embedder enables at least one composed capability — the stock server
+ * enables none, so there it is `undefined`.
  */
 interface Io {
   /**
    * Invokes `action` on the resource `name` with an (optional) JSON `payload`, returning the
-   * backend's JSON response. A name not in `config.io` throws `RESOURCE_NOT_FOUND`.
-   * @example $std.io.call("orders", "get", { id: 42 });
+   * backend's JSON response. A name that is not registered and enabled throws `RESOURCE_NOT_FOUND`.
+   * @example $std.io.call("kv", "get", { key: "name" });
    */
   call(name: string, action: string, payload?: unknown): any;
   /** Binds `name` once, returning a caller `(action, payload?) => any` for that resource. */
@@ -995,7 +991,7 @@ interface Io {
  * curated subset (identity-equal references). `$std` is deep-frozen before your `handler` runs.
  *
  * Value-utils and `crypto` are always available; `env`/`secrets` populate only with `config.sys`;
- * `io`/`http`/`s3` exist only when configured (guard with `typeof` if optional). Under the
+ * `io`/`http`/`s3` exist only when enabled (guard with `typeof` if optional). Under the
  * deterministic profile `$std.datetime.now` and `$std.crypto.uuid` are removed.
  */
 interface Std {
@@ -1015,7 +1011,7 @@ interface Std {
   template: TemplateFactory;
   /** Checksum verification (Luhn/GTIN/ISO-7064) — consistent check digit, not existence. See {@link CheckFactory}. */
   check: CheckFactory;
-  /** Operator-named logical egress. Present only when `config.io` lists a name. See {@link Io}. */
+  /** The channel composed capabilities route through. Present only when one is enabled. See {@link Io}. */
   io: Io;
   /** SSRF-guarded HTTP client. Present only when `config.allowed_hosts` is set. See {@link HttpClient}. */
   http: HttpClient;
