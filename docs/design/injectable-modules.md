@@ -1,7 +1,7 @@
 # Injectable modules (operator-authored JS libraries)
 
 Companion to [script-registry.md](script-registry.md) and
-[pooled-capabilities.md](pooled-capabilities.md).
+[composable-core.md](composable-core.md).
 
 > **Behavioral contract → [`openspec/specs/module-registry`](../../openspec/specs/module-registry/spec.md)**
 > (and [`execution`](../../openspec/specs/execution/spec.md) for handler-as-module). This note carries the

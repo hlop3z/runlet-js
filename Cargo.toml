@@ -68,7 +68,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # IANA timezone database for the `datetime` value-util's zoned views (the distroless image has no
 # `/usr/share/zoneinfo`, so tzdata must be compiled in). Full (unfiltered) db — Tier 5's whole point
 # is correctness for an open-ended set of tenant/customer zones. Chrono-native, MIT/Apache-2.0. See
-# the ADR in `openspec/changes/datetime-value-util/design.md`. `default-features = false` matches
+# the ADR in `openspec/changes/archive/2026-07-10-datetime-value-util/design.md`.
+# `default-features = false` matches
 # chrono's discipline; `filter-by-regex` stays a later config-only tightening if size ever bites.
 chrono-tz = { version = "0.10", default-features = false }
 # `$std.crypto` hashing/HMAC/encoding and the bytecode-cache key — pure crypto, no network.
@@ -87,7 +88,7 @@ rust_decimal = "1"
 # Jinja2 templating for the `$std.template` value-util (template.rs). Pure Rust, single required
 # dependency (`serde`, already in-tree), no C toolchain and no second crypto stack. Default features
 # only — the `speedups` feature (which would pull `v_htmlescape`) stays OFF. See the ADR in
-# `openspec/changes/std-template-util/design.md`.
+# `openspec/changes/archive/2026-07-10-std-template-util/design.md`.
 minijinja = "2"
 
 # ──────────────────────────────────────────────────────────────
