@@ -83,9 +83,9 @@ their own binary. (The former `fabricd` broker, the `runlet-wire` contract crate
   a deterministic-only consumer builds with `default-features = false` and links nothing. **Links
   no network driver even with `full`** — **no driver-backed capability ships here at all** (the six
   old wrappers `db`/`mongo`/`mail`/`redis`/`amq`/`auth` and the whole `runlet-caps` preset crate were
-  removed on the byo-capabilities change; users compose their own via `CapabilityDef`). Core ships
-  exactly **two built-in capabilities** as cargo features: `http` (SSRF-guarded, script-controlled
-  URL) and `s3` (SigV4 signing). It also owns the `Egress` port + `EgressError`, the error taxonomy
+  removed on the byo-capabilities change; users compose their own via `CapabilityDef`; `s3` was
+  removed on the slim-surface change). Core ships **exactly one built-in capability** as a cargo
+  feature: `http` (SSRF-guarded, script-controlled URL). It also owns the `Egress` port + `EgressError`, the error taxonomy
   (`ErrorOwner`/`Fault`/`DynamicFault` + the `__runlet` tag) and the metric `Collector`. A composed
   `CapabilityDef` must bind an in-process backend (`with_backend`; a backend-less def fails host
   construction) and its JS wrapper routes through `$std.io.call(name, action, payload)` (`js/io.js`
@@ -95,17 +95,17 @@ their own binary. (The former `fabricd` broker, the `runlet-wire` contract crate
   authority. See `docs/design/composable-core.md`.
 - **`runlet`** (`crates/runlet/`) — the binary: the axum HTTP `/execute` front + server config,
   a thin adapter over `LogicHost::run`. **Links no network driver and holds no credentials**
-  and registers no `CapabilityDef` — so the stock server exposes `$std.http`/`$std.s3` only, never
+  and registers no `CapabilityDef` — so the stock server exposes `$std.http` only, never
   `$std.io`. The edge bearer-token check uses a local constant-time `ct_eq` (`ct.rs`, on `subtle`).
   Prometheus metric names use the `runlet_*`
-  prefix and the internal capability-error wire tag is `__runlet`. **Observability is three signals,
-  hybrid transport** (`telemetry.rs`, opt-in `config.telemetry`): metrics stay Prometheus **PULL**
-  (`/metrics`), logs are structured **JSON to stdout**, and each `/execute` is an OpenTelemetry span
-  **pushed** OTLP/gRPC to a collector (plaintext to a local collector ⇒ no second crypto stack;
-  `cargo tree -i ring` still empty). The span carries the outcome + partition key as **attributes,
-  never metric labels** (cardinality). Tracing continues a W3C `traceparent` from the gateway or
-  starts its own root; export is non-blocking + fail-open. **The box knows nothing about tenants or
-  users** (`drop-edge-trust`): the gateway in front owns identity, authz, quota, billing and log
+  prefix and the internal capability-error wire tag is `__runlet`. **Observability is two signals,
+  one transport** (`telemetry.rs`): metrics stay Prometheus **PULL** (`/metrics`) and logs are
+  structured **JSON to stdout**. The box **continues a W3C `traceparent` from the gateway or starts
+  its own UUID** and reports the id in `meta.trace_id` and log lines (`handler/telemetry.rs`) —
+  there is **no OTLP export** (the `opentelemetry-otlp`/`tracing-opentelemetry` deps were removed
+  on slim-surface; `cargo tree -i ring` still empty). Trace ids are **log fields / response
+  metadata, never metric labels** (cardinality). **The box knows nothing about tenants or users**
+  (`drop-edge-trust`): the gateway in front owns identity, authz, quota, billing and log
   routing. The box's whole caller-security story is the bearer token (`check_exposure` refuses a
   non-loopback bind without one) + network placement; `X-Partition-Key` (else the `partition` body
   field, else a shared default) is the only fairness + bytecode-cache key. A config still carrying
@@ -118,11 +118,11 @@ The project uses [Task](https://taskfile.dev) (`Taskfile.yml`). Raw `cargo` equi
 
 - **Build:** `task build` (`cargo build`, whole workspace) · release: `task build-release` (`cargo build --release`)
 - **Run:** `task run` (`cargo run -p runlet`) — serves on `http://127.0.0.1:3000`
-- **Deterministic-only core build (no built-in primitives):** `cargo build -p runlet-core --no-default-features` (optionally `--features http,s3` to opt the in-engine primitives back in)
+- **Deterministic-only core build (no built-in primitives):** `cargo build -p runlet-core --no-default-features` (optionally `--features http` to opt the in-engine primitive back in)
 - **Format:** `task fmt` / `task fmt-check`
 - **Lint:** `task clippy` (`cargo clippy`) — see the lint warning below
 - **Unit tests:** `cargo test`
-- **Integration tests:** `task test-backends-up` (starts the box's only test backend — a local httpbin — via `docker compose`), then `python tests/test_simple.py`. The suite is **box-only and self-contained**: it links no driver and needs no other service. The HTTP `api` tests hit the local `httpbin` service (host `:8095`, env-overridable `HTTPBIN_URL`) — hermetic, no httpbin.org dependency; note go-httpbin echoes headers as **arrays**, and reaching it requires `debug: true` (SSRF private-IP relax). The Python harness **starts its own box** with `cargo run` (generating `.test-run/config.json` with `debug: true` + `scripts_dir=tests/scripts`), so don't run one separately; the telemetry and removed-config sections each spin up their own dedicated loopback box. It is a custom runner (not pytest) — there is no per-test name filter; edit `main()` in `tests/test_simple.py` to narrow what runs. The capability-mux invariants (no backend ⇒ build error, unknown name ⇒ `RESOURCE_NOT_FOUND`, fail-closed SSRF) are covered by Rust unit tests in `crates/runlet-core/src/engine/egress_tests.rs`, not this harness.
+- **Integration tests:** `task test-backends-up` (starts the box's only test backend — a local httpbin — via `docker compose`), then `python tests/test_simple.py`. The suite is **box-only and self-contained**: it links no driver and needs no other service. The HTTP `api` tests hit the local `httpbin` service (host `:8095`, env-overridable `HTTPBIN_URL`) — hermetic, no httpbin.org dependency; note go-httpbin echoes headers as **arrays**, and reaching it requires `debug: true` (SSRF private-IP relax). The Python harness **starts its own box** with `cargo run` (generating `.test-run/config.json` with `debug: true` + `scripts_dir=tests/scripts`), so don't run one separately; the removed-config section spins up its own dedicated loopback box. It is a custom runner (not pytest) — there is no per-test name filter; edit `main()` in `tests/test_simple.py` to narrow what runs. The capability-mux invariants (no backend ⇒ build error, unknown name ⇒ `RESOURCE_NOT_FOUND`, fail-closed SSRF) are covered by Rust unit tests in `crates/runlet-core/src/engine/egress_tests.rs`, not this harness.
 - **Everything:** `task` (fmt-check + clippy + tests + supply-chain) · `task check` (no supply-chain)
 - **Supply chain:** `task supply-chain` (cargo-audit + cargo-deny + cargo-vet; install via `task setup`). cargo-vet is initialized (`supply-chain/`): the dep tree is covered by imported third-party audit sets (Mozilla/Google/Bytecode Alliance/Embark/Zcash/ISRG) with the remainder as `exemptions` — a new/bumped dep that isn't audited or exempted fails `cargo vet`, so re-run it after dependency changes and `cargo vet prune` / add an exemption as needed. **cargo-vet is version-pinned in lockstep between `task setup` (Taskfile) and CI (`ci.yml`), currently 0.10.2** — the `imports.lock` format changes across versions (0.10.2 writes `trusted-publisher` entries that 0.10.0, the last prebuilt GitHub release, cannot parse), so bump both places together or CI fails on a lock file the local tool wrote.
 - **Docker:** `task docker-build` / `task docker-run`
@@ -149,26 +149,23 @@ Module paths below are under `crates/runlet-core/src/` unless prefixed with `run
 4. **`engine.rs`** — `run()` is the orchestrator: sets a timeout interrupt handler, makes a `Context`, injects the `json()` bridge → `$`/Decimal → `$sys` → `emit` → `log` → capabilities (`inject_apis`, gated by `Profile`) → evals the user script → removes `eval`/`Proxy` (+ determinism sanitizer under `Profile::Deterministic`) → calls `handler(ctx)` → extracts the JSON result. Returns `ExecResult { outcome, effects, logs, *_metrics }`.
 5. **`runlet/src/handler.rs`** — parses the JS `{data, error}` envelope (zero-copy via `RawValue`), attaches the Rust-computed `meta`, and surfaces the drained `Outcome.effects` as a top-level `effects: [{kind, value}]` list (omitted when empty), returning `{data, error, meta, effects?}` on both the success and error paths.
 
-**Batch (`POST /batch`, `handler.rs`):** a thin fan-out over the *same* per-request path — `batch()` checks auth **once** (batch-level), then runs each item through `run_batch_item` (the shared `execute_blocking` core plus the identical per-item gates `/execute` uses: script resolve → size validate → admit → execute), collecting order-preserving `{data, error, meta, id?}` envelopes via a `tokio::JoinSet`. A batch bounds its own concurrency to its partition's fair share (items queue, unlike `/execute`'s fast-fail) and cannot monopolize the pool. Per-invocation gates are evaluated **per item, never once for the batch**; an admitted batch is HTTP 200 with per-item errors, batch-level rejections (auth/caps) are non-200. Caps: `config.batch.{max_items,max_input_bytes,max_response_bytes}` (the last truncates an oversize item to a `BATCH_RESPONSE_TRUNCATED` envelope). `LogicHost`/`runlet-core` are untouched.
-
 **`Profile` + `emit` (the effects channel — "logic proposes, the host disposes"):** `Profile::Full` is the jsbox capability set + `emit`; `Profile::Deterministic` injects **no** I/O capabilities and neutralizes nondeterminism (`Math.random`/`Date`/`$sys` time+random — see `js/determinism.js`). `emit(kind, value)` appends a tagged `{kind, value}` entry (required non-empty `kind` ≤ `max_emit_kind_len`; opaque verbatim `value`) to a per-invocation buffer surfaced in call order as `Outcome.effects`, captured on **both** the success and error paths. The core routes/meters by `kind` but never interprets it (the authorization/durable-disposition seam). The HTTP front surfaces it as the response `effects` list. See `docs/design/effects-channel.md`.
 
-**`log.*` (the diagnostic channel — "diagnostics, not billing; lossy"):** a structured, leveled logger (`log.trace/debug/info/warn/error`, Serilog-style `"msg {name}"` templates + named properties + `log.with(ctx)` bound context) injected under **both** profiles beside `emit`. Each accepted call captures a `LogEntry {level, template, properties, message, seq, offset_us?}` into a per-invocation buffer drained into `Outcome.logs` on **both** paths (capture-on-failure). The level floor (`EngineConfig.log_level`, default `info`) is checked in `js/log.js` **before** serializing (D6); bounds are the D7 triad (`max_log_entries`=256, `max_log_entry_bytes`=256 KB, `max_log_total_bytes`=1 MB — total binds first, oversize → `{"truncated":true}`). Logs are **outside** the reproducible `data`/`effects` contract: `seq` always, `offset_us` only under `Profile::Full`. The HTTP front returns them **ungated** as the `/execute` response's top-level `logs` list (omitted when empty, capture-on-failure); the gateway decides where they go. An optional `log_level` request body field overrides the floor for that request (unknown name ⇒ `400 MALFORMED_REQUEST`). `/batch` items do not surface logs. See `docs/design/diagnostic-logging.md`.
+**`log.*` (the diagnostic channel — "diagnostics, not billing; lossy"):** a structured, leveled logger (`log.trace/debug/info/warn/error`, Serilog-style `"msg {name}"` templates + named properties + `log.with(ctx)` bound context) injected under **both** profiles beside `emit`. Each accepted call captures a `LogEntry {level, template, properties, message, seq, offset_us?}` into a per-invocation buffer drained into `Outcome.logs` on **both** paths (capture-on-failure). The level floor (`EngineConfig.log_level`, default `info`) is checked in `js/log.js` **before** serializing (D6); bounds are the D7 triad (`max_log_entries`=256, `max_log_entry_bytes`=256 KB, `max_log_total_bytes`=1 MB — total binds first, oversize → `{"truncated":true}`). Logs are **outside** the reproducible `data`/`effects` contract: `seq` always, `offset_us` only under `Profile::Full`. The HTTP front returns them **ungated** as the `/execute` response's top-level `logs` list (omitted when empty, capture-on-failure); the gateway decides where they go. An optional `log_level` request body field overrides the floor for that request (unknown name ⇒ `400 MALFORMED_REQUEST`). See `docs/design/diagnostic-logging.md`.
 
 `config.rs` (core) owns `EngineConfig` (engine sandbox limits, human-readable byte sizes like `"32mb"`: memory, stack, wall-clock timeout, max script/context bytes, `max_ops`). The server `Config` (bind address, `/execute` auth token, `scripts_dir`/`modules_dir`) lives in `runlet/src/config.rs` and embeds `EngineConfig`.
 
-### The capability model — two built-ins, bring your own for the rest
+### The capability model — one built-in, bring your own for the rest
 
-The box ships **exactly two built-in capabilities** and lets you add everything else; there is no
+The box ships **exactly one built-in capability** and lets you add everything else; there is no
 shipped driver preset and no broker (see `docs/design/composable-core.md` and the user-facing
 `docs/03-capabilities.md`).
 
-**The two built-ins (in `runlet-core`):**
+**The one built-in (in `runlet-core`):**
 - **`http`** (`http.rs`, `http` feature) — SSRF-guarded because the URL is **script-controlled**.
-- **`s3`** (`s3.rs`, `s3` feature) — SigV4 request signing (plus `usage`/`delete`).
 
-`http`/`s3` are the enumerated **mux-bypass surface** (`engine.rs::inject_apis`, gated by their cargo
-features, metered via `sandbox.rs` `Collector<T>` → `ExecMetrics` → `meta.io.http`/`meta.io.s3`);
+`http` is the enumerated **mux-bypass surface** (`engine.rs::inject_apis`, gated by its cargo
+feature, metered via `sandbox.rs` `Collector<T>` → `ExecMetrics` → `meta.io.http`);
 adding another in-engine capability is a core change and must be justified against composing a
 `CapabilityDef`.
 
@@ -212,8 +209,8 @@ should return them as **strings**. In-script, the `$`/`Decimal` global (`decimal
 
 ## Conventions
 
-- **Lint gauntlet:** `[workspace.lints]` in the root `Cargo.toml` (inherited by both crates via `[lints] workspace = true`) forbids `unsafe`, denies `clippy::{all,pedantic,nursery,cargo}` plus many restriction lints (no `unwrap`/`expect`/`panic`, no bare arithmetic — use `checked_*`/`saturating_*`, no `as` casts, `missing_docs_in_private_items`, no `#[allow]` — use `#[expect(..., reason="...")]`). Mirror an existing module (`http.rs` / `s3.rs` are the canonical in-engine templates; `examples/kv-capability` for a composed capability) and keep functions small (cognitive-complexity and line thresholds in `clippy.toml`).
+- **Lint gauntlet:** `[workspace.lints]` in the root `Cargo.toml` (inherited by both crates via `[lints] workspace = true`) forbids `unsafe`, denies `clippy::{all,pedantic,nursery,cargo}` plus many restriction lints (no `unwrap`/`expect`/`panic`, no bare arithmetic — use `checked_*`/`saturating_*`, no `as` casts, `missing_docs_in_private_items`, no `#[allow]` — use `#[expect(..., reason="...")]`). Mirror an existing module (`http.rs` is the canonical in-engine template; `examples/kv-capability` for a composed capability) and keep functions small (cognitive-complexity and line thresholds in `clippy.toml`).
 - **Beginner docs** live in `docs/` (a kid-friendly guide to each capability). Keep them in sync with API changes; `README.md` is the reference version.
-- **Capability method names are `snake_case` — always.** Every method on a built-in or user-composed capability global (`http`/`s3`, and any `CapabilityDef` you add) uses `snake_case`, e.g. `s3.upload_url`. **Do not** copy the underlying library's casing — a MongoDB-style `findOne`/`insertMany` becomes `find_one`/`insert_many`. The `action` token passed to `$std.io.call(name, action, payload)` (and any internal `__<cap>` FFI) must use the same `snake_case` name as the JS method, kept in sync between the JS wrapper and the resolver's dispatch. The value-util globals `$` (money) / `money` / `Decimal` follow the **same** snake_case rule — the sandbox is a business-scripting language with a Python-like feel, so its author-facing surface is uniformly snake_case (`to_minor`, `is_zero`, `add_pct`). The only exception is the JS protocol hooks the engine invokes by fixed name (`toString`, `toJSON`, `valueOf`), which keep their JS spelling.
+- **Capability method names are `snake_case` — always.** Every method on a built-in or user-composed capability global (`http`, and any `CapabilityDef` you add) uses `snake_case`. **Do not** copy the underlying library's casing — a MongoDB-style `findOne`/`insertMany` becomes `find_one`/`insert_many`. The `action` token passed to `$std.io.call(name, action, payload)` (and any internal `__<cap>` FFI) must use the same `snake_case` name as the JS method, kept in sync between the JS wrapper and the resolver's dispatch. The value-util globals `$` (money) / `money` / `Decimal` follow the **same** snake_case rule — the sandbox is a business-scripting language with a Python-like feel, so its author-facing surface is uniformly snake_case (`to_minor`, `is_zero`, `add_pct`). The only exception is the JS protocol hooks the engine invokes by fixed name (`toString`, `toJSON`, `valueOf`), which keep their JS spelling.
 - **Util API surface — one canonical, IntelliSense-discoverable form.** New helpers on a value-util global like `$`/`money`/`Decimal` (and any future util we add) are exposed as **chainable instance methods only** in `snake_case` (e.g. `$(x, "USD").to_minor()`), never duplicated as static shortcuts on the factory (no `$.to_minor(x)`). Every public method must be declared in `crates/runlet-core/src/js/base.d.ts` (assembled into `container/types.d.ts`, guarded by the D11 golden test) so editor autocomplete (the bundled `tsconfig.json` runs `checkJs`) is the single source of truth for what's callable. One way to do a thing, and it shows up in IntelliSense.
 - **Releases** are CI-only (`.github/workflows/release.yml`, manual `workflow_dispatch` with a version bump) — it bumps `Cargo.toml`, tags, and pushes the image to GHCR. Don't hand-edit versions for a release.

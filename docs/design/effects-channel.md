@@ -72,7 +72,6 @@ treat a non-2xx response's `effects` as a *partial* trail.
   now is precisely what lets a gateway do that without re-breaking the API.
 - **Incrementally streamed effects** (SSE) for progress / agent output. Effects still flush at run
   end.
-- **The batch path** (`POST /batch`) surfacing effects.
 
 ## Historical note — the deleted `read` seam
 

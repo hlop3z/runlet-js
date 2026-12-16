@@ -107,62 +107,6 @@ fn truthy_parsing() {
     }
 }
 
-/// Telemetry defaults to disabled (no endpoint), full sampling, service name `runlet`.
-#[test]
-fn telemetry_defaults_disabled() {
-    let cfg = Config::default();
-    assert!(
-        cfg.telemetry.otlp_endpoint.is_none(),
-        "no endpoint by default ⇒ tracing off, logs only"
-    );
-    assert!(
-        (cfg.telemetry.sample_ratio - 1.0).abs() < f64::EPSILON,
-        "default sample ratio is 1.0"
-    );
-    assert_eq!(cfg.telemetry.service_name, "runlet");
-}
-
-/// A `telemetry` block parses its endpoint / ratio / service name; omitted fields default.
-#[test]
-fn telemetry_block_parses() {
-    let json = r#"{"telemetry":{"otlp_endpoint":"http://collector:4317","sample_ratio":0.1}}"#;
-    let parsed = serde_json::from_str::<Config>(json);
-    assert!(parsed.is_ok(), "telemetry block should parse");
-    let cfg = parsed.unwrap_or_default();
-    assert_eq!(
-        cfg.telemetry.otlp_endpoint.as_deref(),
-        Some("http://collector:4317")
-    );
-    assert!((cfg.telemetry.sample_ratio - 0.1).abs() < f64::EPSILON);
-    assert_eq!(
-        cfg.telemetry.service_name, "runlet",
-        "omitted service_name falls back to the default"
-    );
-}
-
-/// Batch caps are present with modest defaults; a block parses overrides.
-#[test]
-fn batch_defaults_and_parse() {
-    let cfg = Config::default();
-    assert_eq!(cfg.batch.max_items, 25, "default item cap");
-    assert_eq!(cfg.batch.max_input_bytes, 4 * 1024 * 1024);
-    assert_eq!(cfg.batch.max_response_bytes, 8 * 1024 * 1024);
-    assert_eq!(
-        cfg.batch.max_shared_bytes,
-        4 * 1024 * 1024,
-        "default shared cap"
-    );
-
-    let json = r#"{"batch":{"max_items":100,"max_input_bytes":1024,"max_response_bytes":2048,"max_shared_bytes":512}}"#;
-    let parsed = serde_json::from_str::<Config>(json);
-    assert!(parsed.is_ok(), "batch block should parse");
-    let parsed_cfg = parsed.unwrap_or_default();
-    assert_eq!(parsed_cfg.batch.max_items, 100);
-    assert_eq!(parsed_cfg.batch.max_input_bytes, 1024);
-    assert_eq!(parsed_cfg.batch.max_response_bytes, 2048);
-    assert_eq!(parsed_cfg.batch.max_shared_bytes, 512);
-}
-
 /// `timeout_retryable` defaults to `true` and `retry_after_seconds` to the constant default,
 /// both in Rust and through serde (a missing key falls back to the same `Default`); a block
 /// parses explicit overrides.

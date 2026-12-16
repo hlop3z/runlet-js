@@ -6,10 +6,10 @@
 //! - **classify** — each capability derives a [`Fault`] (stable `code` + `retryable` +
 //!   `owner`) from its *typed* error, above the "stringify cliff". This module owns the
 //!   carrier type, never the per-capability mapping (the `code` constants live with each
-//!   capability — `db`/`mail`/`s3`/`http`).
-//! - **transport** — [`capability_fault_json`] builds the FFI JSON a *throwing*
-//!   capability returns on failure; the JS wrapper forwards it wholesale as its
-//!   `__runlet` tag. [`api_inband_error_json`] is the non-throwing `api` twin (§13).
+//!   capability — `http`).
+//! - **transport** — [`api_inband_error_json`] builds the FFI JSON the `http`
+//!   capability returns on a transport failure; the JS wrapper forwards it wholesale (HTTP
+//!   never throws, §13).
 //! - **assemble** — [`ErrorEnvelope`] is the response object the handler serializes
 //!   into `{ data, error, meta }`.
 //!
@@ -137,8 +137,6 @@ pub enum ErrorSource {
     Mongo,
     /// The `mail` capability.
     Mail,
-    /// The `s3` capability.
-    S3,
     /// The `api` (HTTP) capability.
     Api,
     /// The `redis` capability.
@@ -160,7 +158,6 @@ impl ErrorSource {
             "db" => Some(Self::Db),
             "mongo" => Some(Self::Mongo),
             "mail" => Some(Self::Mail),
-            "s3" => Some(Self::S3),
             "api" => Some(Self::Api),
             "redis" => Some(Self::Redis),
             "amq" => Some(Self::Amq),
@@ -168,29 +165,6 @@ impl ErrorSource {
             _ => None,
         }
     }
-}
-
-/// FFI failure payload a *throwing* capability returns across the `QuickJS` boundary.
-///
-/// Serializes to `{ error, code, retryable, owner, source, details? }`. The JS wrapper
-/// throws `new Error(error)` and tags it (`e.__runlet = res`) so the engine classifies
-/// the throw structurally (docs/99-errors.md).
-#[cfg(feature = "_throws")]
-#[derive(Debug, Serialize)]
-struct CapabilityFault {
-    /// Raw driver message (the human-readable cause — surfaced gated, in `debug.raw`).
-    error: String,
-    /// Stable machine code.
-    code: &'static str,
-    /// Retry hint.
-    retryable: bool,
-    /// Responsible owner.
-    owner: ErrorOwner,
-    /// Originating capability.
-    source: ErrorSource,
-    /// Structured, safe machine context (e.g. `{sqlstate}` / `{http_status}`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<Value>,
 }
 
 /// In-band `api` transport-error payload (§13): HTTP never throws, so a transport
@@ -221,41 +195,14 @@ struct InbandFault {
     message: Option<String>,
 }
 
-/// Last-resort JSON if a [`CapabilityFault`] ever fails to serialize.
-#[cfg(feature = "_throws")]
-const FALLBACK_FAULT_JSON: &str = r#"{"error":"internal error","code":"INTERNAL","retryable":true,"owner":"operator","source":"engine"}"#;
-
 /// Last-resort JSON if an [`ApiInbandError`] ever fails to serialize.
 #[cfg(feature = "http")]
 const FALLBACK_API_JSON: &str = r#"{"status":0,"error":{"code":"HTTP_ERROR","retryable":true,"owner":"operator","source":"api"}}"#;
 
-/// Builds the FFI failure JSON a *throwing* capability returns (`db`/`mail`/`s3`).
-///
-/// The single place the `{ error, code, retryable, owner, source, details? }` shape is
-/// produced, so every capability stays DRY: it supplies its [`ErrorSource`], a classified
-/// [`Fault`], the raw message, and any structured `details`.
-#[cfg(feature = "_throws")]
-pub(crate) fn capability_fault_json(
-    source: ErrorSource,
-    fault: Fault,
-    message: &str,
-    details: Option<Value>,
-) -> String {
-    let payload = CapabilityFault {
-        error: message.to_owned(),
-        code: fault.code,
-        retryable: fault.retryable,
-        owner: fault.owner,
-        source,
-        details,
-    };
-    serde_json::to_string(&payload).unwrap_or_else(|_err| FALLBACK_FAULT_JSON.to_owned())
-}
-
 /// Builds the in-band `api` transport-error JSON: `{ status: 0, error: { … } }`.
 ///
-/// The non-throwing twin of [`capability_fault_json`] — `api` returns this as data so
-/// the script can inspect `res.error` without a `try/catch` (§13).
+/// `api` returns this as data so the script can inspect `res.error` without a
+/// `try/catch` (§13).
 #[cfg(feature = "http")]
 pub(crate) fn api_inband_error_json(fault: Fault, message: &str) -> String {
     let payload = ApiInbandError {

@@ -1,9 +1,7 @@
 //! Shared SSRF protection — blocks targets that resolve to private/internal IPs.
 //!
-//! Used by both trust-sensitive capabilities:
-//! - `http` validates a **script-controlled** request URL on every call.
-//! - `s3` validates the **operator-configured** endpoint host before signing, so a
-//!   presigned URL can never name a local/internal target.
+//! Used by the trust-sensitive `http` capability, which validates a **script-controlled**
+//! request URL on every call.
 //!
 //! Keeping the IP classification here (instead of duplicated per module) means the
 //! blocklist stays consistent across capabilities.
@@ -11,20 +9,20 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 
 // The connect-time resolver below is `reqwest`-backed, so its imports are gated to the
-// in-engine capabilities that install it (`http`/`s3`); the pure-std classifier is always on.
-#[cfg(any(feature = "http", feature = "s3"))]
+// in-engine capability that installs it (`http`); the pure-std classifier is always on.
+#[cfg(feature = "http")]
 use std::error::Error;
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 use std::net::SocketAddr;
 
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 use std::collections::HashSet;
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 use std::sync::Arc;
 
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 use tokio::task;
 
 /// Blocks a host that is — or resolves to — a private/internal IP address.
@@ -167,9 +165,9 @@ const fn is_private_v4(ip: Ipv4Addr) -> bool {
         || oct_a >= 224 // multicast 224.0.0.0/4 + reserved/future 240.0.0.0/4
 }
 
-// -- Connect-time pinning (shared by `http` and `s3`) -----------------------
+// -- Connect-time pinning (installed by `http`) ------------------------------
 //
-// `reqwest`-backed, so each item is gated to the in-engine capabilities that install it. The
+// `reqwest`-backed, so each item is gated to the in-engine capability that installs it. The
 // pure-std classifier above is always compiled (the mux uses it for `ScriptControlled` caps).
 
 /// A `reqwest` DNS resolver that drops every address failing the SSRF classifier **at the
@@ -178,33 +176,24 @@ const fn is_private_v4(ip: Ipv4Addr) -> bool {
 /// fast-fail for literal IPs and a clean in-band error; this is the authoritative
 /// connect-time backstop. In `debug` mode (`allow_private`) the filter is skipped.
 ///
-/// Shared by both script-/operator-controlled capabilities: `http` installs it on its
-/// request client and `s3` on its list/delete/send client, so the same pinning guarantee
+/// Installed by the `http` capability on its request client, so the pinning guarantee
 /// covers every capability that opens an outbound connection.
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 pub(crate) struct SsrfResolver {
     /// When `true` (server `debug`), private/internal addresses are allowed (local testing).
     allow_private: bool,
     /// Lowercased host names explicitly allowlisted with a port in `http.allowed_hosts` (the D6
     /// targeted local bypass): resolving one of these permits its private/internal address even
     /// when `allow_private` is off, so a co-located service (`localhost:8000`) is reachable in
-    /// production without the blanket `debug` relax. Empty for `s3` (no per-host bypass).
+    /// production without the blanket `debug` relax.
     bypass_hosts: Arc<HashSet<String>>,
 }
 
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 impl SsrfResolver {
-    /// Builds a resolver honoring the `allow_private` (debug) relaxation, with no per-host bypass.
-    pub(crate) fn new(allow_private: bool) -> Self {
-        Self {
-            allow_private,
-            bypass_hosts: Arc::new(HashSet::new()),
-        }
-    }
-
-    /// Builds a resolver that additionally permits the private addresses of `bypass_hosts` (the D6
+    /// Builds a resolver that permits the private addresses of `bypass_hosts` (the D6
     /// targeted local allowlist) — each entry a lowercased host name explicitly allowlisted with a
-    /// port. Used by the `http` capability; `s3` uses [`Self::new`].
+    /// port. Used by the `http` capability.
     #[cfg(feature = "http")]
     pub(crate) const fn with_bypass(
         allow_private: bool,
@@ -217,7 +206,7 @@ impl SsrfResolver {
     }
 }
 
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 impl Resolve for SsrfResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
@@ -239,7 +228,7 @@ impl Resolve for SsrfResolver {
 /// the host doesn't resolve or every address is private/internal (fail closed — never hand
 /// reqwest an empty or unfiltered set). Port `0` is a placeholder; reqwest substitutes the
 /// URL's port.
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 pub(crate) fn resolve_filtered(
     host: &str,
     allow_private: bool,
@@ -263,7 +252,7 @@ mod tests {
     //! deprecated IPv4-compatible form, multicast, and reserved/future ranges — plus the
     //! shared connect-time pinning filter.
 
-    #[cfg(any(feature = "http", feature = "s3"))]
+    #[cfg(feature = "http")]
     use super::resolve_filtered;
     use super::{block_private_ip, is_private_ip};
     use std::net::IpAddr;
@@ -381,7 +370,7 @@ mod tests {
 
     /// The SSRF filter keeps a public literal, rejects a private one, and honors the debug
     /// relaxation. Literal IPs resolve without network, so this is hermetic.
-    #[cfg(any(feature = "http", feature = "s3"))]
+    #[cfg(feature = "http")]
     #[test]
     fn resolve_filtered_drops_private_addresses() {
         assert_eq!(

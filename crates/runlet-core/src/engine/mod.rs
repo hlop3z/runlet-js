@@ -19,9 +19,7 @@ use rquickjs::{Context, Runtime};
 
 #[cfg(feature = "http")]
 use crate::http::HttpMetric;
-#[cfg(feature = "s3")]
-use crate::s3::S3Metric;
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 use crate::sandbox::{self, Collector};
 
 mod channels;
@@ -40,7 +38,7 @@ use channels::{
     inject_log, inject_registry,
 };
 use classify::{invoke_handler, resolve_handler};
-#[cfg(feature = "_io")]
+#[cfg(feature = "http")]
 use inject::inject_apis;
 use inject::{
     freeze_std, inject_bridge, inject_lazy_std, inject_std_bootstrap, project_std_globals,
@@ -70,12 +68,10 @@ pub(crate) fn run(params: &ExecParams<'_>) -> Result<ExecResult, EngineError> {
     let log_start = Instant::now();
     let log_timing = params.profile == Profile::Full;
 
-    // In-engine capability metric collectors (`http`/`s3` only); the driver-backed capabilities
+    // In-engine capability metric collector (`http` only); the driver-backed capabilities
     // record into the egress adapter, drained by the consumer.
     #[cfg(feature = "http")]
     let mut http_collector: Option<Collector<HttpMetric>> = None;
-    #[cfg(feature = "s3")]
-    let mut s3_collector: Option<Collector<S3Metric>> = None;
 
     let js_result = ctx.with(|qctx| -> Result<ExecOutcome, EngineError> {
         // D3 step 1 — bootstrap `$std` before any member is built onto it.
@@ -110,15 +106,8 @@ pub(crate) fn run(params: &ExecParams<'_>) -> Result<ExecResult, EngineError> {
         if params.profile == Profile::Full {
             inject_registry(&qctx, params).map_err(EngineError::internal)?;
         }
-        #[cfg(feature = "_io")]
-        inject_apis(
-            &qctx,
-            params,
-            #[cfg(feature = "http")]
-            &mut http_collector,
-            #[cfg(feature = "s3")]
-            &mut s3_collector,
-        )?;
+        #[cfg(feature = "http")]
+        inject_apis(&qctx, params, &mut http_collector)?;
         // D3 step 3 — project the curated `$std` members onto `globalThis` before the user script
         // evals, so it sees `$`/`json`/`log`/`emit`. `resolve_handler` then evals + hardens (D3
         // steps 4–6: sanitize `eval`/`Proxy`, and under the deterministic profile prune the ambient
@@ -154,8 +143,6 @@ pub(crate) fn run(params: &ExecParams<'_>) -> Result<ExecResult, EngineError> {
         logs: drain_logs(&logs),
         #[cfg(feature = "http")]
         http_metrics: sandbox::drain(http_collector.as_ref()),
-        #[cfg(feature = "s3")]
-        s3_metrics: sandbox::drain(s3_collector.as_ref()),
     })
 }
 
@@ -204,61 +191,61 @@ mod tests;
 /// size floor. The extra `cfg` gates to the capability-free build so `ExecParams` has no I/O
 /// fields to populate; the separate `#[cfg(test)]` keeps `tests_outside_test_module` satisfied.
 #[cfg(test)]
-#[cfg(not(feature = "_io"))]
+#[cfg(not(feature = "http"))]
 mod bytecode_cache_tests;
 
 /// End-to-end `Decimal` (exact number) + `$` / `money` (currency-bound) surface: drives the JS
 /// wrappers (`decimal.js` + `money.js`) through the engine so the FFI, the ISO 4217 table, the
 /// currency cascade, and serialization are all exercised together. Capability-free build (no
-/// in-engine `http`/`s3` fields on `ExecParams`).
+/// in-engine `http` fields on `ExecParams`).
 #[cfg(test)]
-#[cfg(not(feature = "_io"))]
+#[cfg(not(feature = "http"))]
 mod money_tests;
 
 /// End-to-end `datetime` value-util: drives the JS wrapper (`datetime.js`) + the Rust `datetime`
 /// domain (`sys.rs`, chrono + chrono-tz) through the engine so parsing, components, calendar
 /// arithmetic, boundaries, business-day helpers, diff, timezone views, formatting, serialization,
 /// and the deterministic-profile clock removal are all exercised together. Capability-free build
-/// (no in-engine `http`/`s3` fields on `ExecParams`).
+/// (no in-engine `http` fields on `ExecParams`).
 #[cfg(test)]
-#[cfg(not(feature = "_io"))]
+#[cfg(not(feature = "http"))]
 mod datetime_tests;
 
 /// End-to-end `template` value-util: drives the JS wrapper (`template.js`) + the Rust `minijinja`
 /// bridge (`template.rs`) through the engine so the two escaping modes, lenient-undefined +
 /// placeholder, merge-tag introspection, eager syntax-error surfacing, and the both-profile
-/// determinism guarantee are all exercised together. Capability-free build (no in-engine `http`/`s3`
+/// determinism guarantee are all exercised together. Capability-free build (no in-engine `http`
 /// fields on `ExecParams`).
 #[cfg(test)]
-#[cfg(not(feature = "_io"))]
+#[cfg(not(feature = "http"))]
 mod template_tests;
 
 /// The `$std` canonical namespace + its `globalThis` projection: every built-in is reachable
 /// through `$std`, the curated globals are identity-equal mirrors, the former bare util globals are
 /// gone, prunable authorities are unreachable via every path under the deterministic profile, and
-/// the surface is frozen/locked before the handler runs. Capability-free build (no `http`/`s3`/`io`
+/// the surface is frozen/locked before the handler runs. Capability-free build (no `http`/`io`
 /// fields on `ExecParams`), so this exercises the always-on utils + `$std.crypto`.
 #[cfg(test)]
-#[cfg(not(feature = "_io"))]
+#[cfg(not(feature = "http"))]
 mod std_namespace_tests;
 
 /// The capability mux (`io.call`) + registry: an enabled registered def exposes `io.call`, success
 /// JSON flows back, an `EgressError` round-trips as a classified capability error, and the seam is
 /// withheld under `Profile::Deterministic`. Gated to the capability-free build so `ExecParams`
-/// has no in-engine (`http`/`s3`) fields to populate.
+/// has no in-engine (`http`) fields to populate.
 #[cfg(test)]
-#[cfg(not(feature = "_io"))]
+#[cfg(not(feature = "http"))]
 mod egress_tests;
 
 /// `emit(kind, value)` tagged effects channel — behavioral coverage for the capture, ordering,
-/// validation, and bounds. Compiled in every build (`emit` is injected regardless of `_io`), so
+/// validation, and bounds. Compiled in every build (`emit` is injected regardless of `http`), so
 /// the `ExecParams` builder mirrors the in-engine cfg-gated fields.
 #[cfg(test)]
 mod emit_tests;
 
 /// `log.*` diagnostic channel — structured capture, the level floor, bound context, the D7 bounds,
 /// capture-on-failure, and the determinism/timing split. Compiled in every build (`log` is injected
-/// regardless of `_io`), so the `ExecParams` builder mirrors the cfg-gated in-engine fields.
+/// regardless of `http`), so the `ExecParams` builder mirrors the cfg-gated in-engine fields.
 #[cfg(test)]
 mod log_tests;
 
@@ -268,7 +255,7 @@ mod lazy_std_tests;
 /// Golden equivalence: the injected framework surface loaded from precompiled bytecode is
 /// behaviorally identical to the same surface parsed from source (globals, projection identity,
 /// freeze/lock, determinism prune) under both profiles, and bytecode reuse never leaks state
-/// across requests. Capability-free build (no `http`/`s3`/`io` fields on `ExecParams`).
+/// across requests. Capability-free build (no `http`/`io` fields on `ExecParams`).
 #[cfg(test)]
-#[cfg(not(feature = "_io"))]
+#[cfg(not(feature = "http"))]
 mod surface_bytecode_tests;

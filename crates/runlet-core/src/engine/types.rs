@@ -19,8 +19,6 @@ use crate::capability::CapabilityRegistry;
 use crate::errors::{ErrorOwner, ErrorSource};
 #[cfg(feature = "http")]
 use crate::http::HttpMetric;
-#[cfg(feature = "s3")]
-use crate::s3::{S3Config, S3Metric};
 use crate::sys::SysConfig;
 
 /// Capability-injection + determinism profile for an execution.
@@ -32,8 +30,8 @@ pub enum Profile {
     /// The full jsbox capability set (per-request, opt-in) plus `emit`. The post-commit /
     /// action tier — essentially jsbox's existing behavior.
     Full,
-    /// No I/O capabilities are injected (`db`/`http`/`mongo`/`mail`/`s3`/`redis`/`amq`/
-    /// `auth` are all withheld) and nondeterminism is neutralized on top of the existing
+    /// No I/O capabilities are injected (the in-engine `http` and every registered capability are
+    /// withheld) and nondeterminism is neutralized on top of the existing
     /// `eval`/`Proxy` removal. Only the pure `$std` helpers (`$`, crypto, …), `emit`, and a
     /// consumer-supplied read-of-declared-dependencies hook are available. The
     /// in-transaction logic tier.
@@ -193,10 +191,6 @@ pub(crate) struct ExecParams<'a> {
     /// Allowed HTTP hosts (empty = disabled).
     #[cfg(feature = "http")]
     pub(crate) allowed_hosts: &'a [String],
-    /// S3 config (None = disabled). Stays in-engine (pure `SigV4` presign, no driver), so unlike
-    /// the driver-backed capabilities it still carries its config across the boundary.
-    #[cfg(feature = "s3")]
-    pub(crate) s3_config: Option<&'a S3Config>,
     /// `$std` env/secrets context (None = no env/secrets injected).
     pub(crate) sys_config: Option<&'a SysConfig>,
     /// The composed capability registry (the mux's per-name routing table + the JS wrappers to
@@ -227,7 +221,7 @@ pub(crate) struct ExecParams<'a> {
     pub(crate) max_log_total_bytes: usize,
     /// Max bytes the handler may return (`0` = off, bounded only by `memory_limit`).
     pub(crate) max_output_size: usize,
-    /// Debug mode: relax the SSRF private-IP block for local testing — the in-engine `http`/`s3`
+    /// Debug mode: relax the SSRF private-IP block for local testing — the in-engine `http`
     /// targets and the capability mux's `ScriptControlled` guard.
     pub(crate) allow_private_targets: bool,
     /// Whether the `http` client honors an `allowed_hosts: ["*"]` wildcard. Resolved in the
@@ -253,9 +247,6 @@ pub(crate) struct ExecResult {
     /// HTTP requests made during execution (in-engine capability).
     #[cfg(feature = "http")]
     pub(crate) http_metrics: Vec<HttpMetric>,
-    /// S3 presign operations made during execution (in-engine capability).
-    #[cfg(feature = "s3")]
-    pub(crate) s3_metrics: Vec<S3Metric>,
 }
 
 /// What the handler produced: a success envelope or a system error.

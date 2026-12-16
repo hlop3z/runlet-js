@@ -20,7 +20,7 @@
   _freeze($std);
 
   // Deep-freeze the eager DATA members (json/log/emit, plus any eagerly-injected capability member
-  // such as io/http/s3), skipping accessor slots so untouched lazy members stay unbuilt. Each lazy
+  // such as io/http), skipping accessor slots so untouched lazy members stay unbuilt. Each lazy
   // member is deep-frozen in its own getter, so the whole surface is tamper-proof either way.
   var names = _names($std);
   for (var i = 0; i < names.length; i++) {

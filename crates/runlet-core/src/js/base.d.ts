@@ -18,15 +18,15 @@
  * @remarks
  * **One namespace, `$std`.** Every built-in lives on the single {@link Std} namespace object —
  * value-utils (`$std.money`, `$std.decimal`, `$std.text`, `$std.datetime`, `$std.list`,
- * `$std.dict`), capabilities (`$std.io`, `$std.http`, `$std.s3`), the runtime stdlib
+ * `$std.dict`), capabilities (`$std.io`, `$std.http`), the runtime stdlib
  * (`$std.crypto`, `$std.env`, `$std.secrets`), and the channels (`$std.json`, `$std.log`,
  * `$std.emit`). A curated few are also mirrored to bare globals for the highest-frequency calls:
  * `$` (= `$std.money`), `json`, `log`, and `emit` — each the *same object* as its `$std` member.
  *
- * **Capabilities are opt-in.** The box ships two built-ins, each enabled by its own
- * config: `$std.http` exists when `config.allowed_hosts` is non-empty, `$std.s3` when
- * `config.s3` is present. Otherwise the member is `undefined` (e.g.
- * `typeof $std.s3 === "undefined"`). They are typed here as
+ * **Capabilities are opt-in.** The box ships one built-in, enabled by its own
+ * config: `$std.http` exists when `config.allowed_hosts` is non-empty.
+ * Otherwise the member is `undefined` (e.g.
+ * `typeof $std.http === "undefined"`). It is typed here as
  * always-present for convenient autocomplete; guard with `typeof` if a
  * capability is optional.
  * `$std.json`, `$std.money`, `$std.decimal`, `$std.datetime`, and `$std.crypto` are pure and
@@ -824,66 +824,6 @@ interface ResponseMeta {
   io: Record<string, IoMetric[]>;
 }
 // ─────────────────────────────────────────────────────────────────────────────
-// Batch wire envelope — the `POST /batch` request/response shapes (client-side types)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** One item of a {@link BatchRequest}: the single-execute body plus an optional client `id`. */
-interface BatchItem {
-  /** Inline JS source defining `handler(ctx)` (exactly one of `script` / `key`). */
-  script?: string;
-  /** Registered-script key (exactly one of `script` / `key`). */
-  key?: string;
-  /** JSON context passed as `ctx` to the handler. */
-  context?: unknown;
-  /** Per-item config (capabilities, `io`) — same shape as `/execute`. */
-  config?: unknown;
-  /** Optional client correlation id, echoed on the matching result for subset-retry. */
-  id?: string;
-}
-
-/** The `POST /batch` request body: an ordered list of independent items. */
-interface BatchRequest {
-  /** The items to execute (bounded by `batch.max_items` / `batch.max_input_bytes`). */
-  items: BatchItem[];
-}
-
-/** One entry of {@link BatchResponse.results}: the single-execute envelope plus the echoed `id`. */
-interface BatchResultItem {
-  /** The item's success payload, or `null` on a system error. */
-  data: unknown;
-  /** The item's error (application error from `json(...)`, or a structured system envelope). */
-  error: unknown;
-  /** The item's metadata (same shape as a single response's `meta`). */
-  meta: ResponseMeta;
-  /** The client id from the corresponding request item, when supplied. */
-  id?: string;
-}
-
-/** Batch-level summary attached to a {@link BatchResponse}. */
-interface BatchMeta {
-  /** Number of items in the batch. */
-  items: number;
-  /** Items that executed successfully. */
-  ok: number;
-  /** Items that failed (rejected, engine error, or truncated). */
-  failed: number;
-  /** Wall-clock duration of the whole batch, milliseconds. */
-  duration_ms: number;
-  /** Batch correlation id (shared by every item's `meta.trace_id`). */
-  trace_id: string;
-}
-
-/**
- * The `POST /batch` response: order-preserving per-item envelopes plus a batch summary. An admitted
- * batch is always HTTP 200; per-item failures live in `results[i].error`.
- */
-interface BatchResponse {
-  /** One envelope per request item, in request order. */
-  results: BatchResultItem[];
-  /** Batch-level summary. */
-  meta: BatchMeta;
-}
-// ─────────────────────────────────────────────────────────────────────────────
 // `$std.crypto` / `$std.env` / `$std.secrets` — runtime stdlib (crypto always on)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -991,7 +931,7 @@ interface Io {
  * curated subset (identity-equal references). `$std` is deep-frozen before your `handler` runs.
  *
  * Value-utils and `crypto` are always available; `env`/`secrets` populate only with `config.sys`;
- * `io`/`http`/`s3` exist only when enabled (guard with `typeof` if optional). Under the
+ * `io`/`http` exist only when enabled (guard with `typeof` if optional). Under the
  * deterministic profile `$std.datetime.now` and `$std.crypto.uuid` are removed.
  */
 interface Std {
@@ -1015,8 +955,6 @@ interface Std {
   io: Io;
   /** SSRF-guarded HTTP client. Present only when `config.allowed_hosts` is set. See {@link HttpClient}. */
   http: HttpClient;
-  /** S3-compatible storage helper. Present only when `config.s3` is set. See {@link S3}. */
-  s3: S3;
   /** Pure crypto + encoding helpers (always available). See {@link SysCrypto}. */
   crypto: SysCrypto;
   /** Plain operator config values from `config.sys.env`. See {@link SysEnv}. */

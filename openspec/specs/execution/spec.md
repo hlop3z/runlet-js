@@ -6,15 +6,12 @@ The `/execute` endpoint runs a client-supplied JavaScript `handler(ctx)` inside 
 QuickJS context and returns a `{data, error, meta}` envelope. This capability defines the
 request/response contract, the handler shape (classic script or ES module), the sandbox
 guarantees, and the system-error taxonomy. Rationale: `docs/design/` and `CLAUDE.md`.
-
 ## Requirements
-
 ### Requirement: Single execution endpoint
 
-The system SHALL expose `POST /execute` as the primary execution endpoint, accepting a JSON
-body and returning a JSON `{data, error, meta}` envelope. The system additionally exposes
-`POST /batch` (see the `batch-execution` capability), whose per-item results carry
-the same `{data, error, meta}` envelope; no other execution endpoint exists.
+The system SHALL expose `POST /execute` as the only execution endpoint, accepting a JSON body and
+returning a JSON `{data, error, meta}` envelope. No other execution endpoint exists. In
+particular, `POST /batch` SHALL NOT be routed.
 
 #### Scenario: Successful execution
 
@@ -26,10 +23,10 @@ the same `{data, error, meta}` envelope; no other execution endpoint exists.
 - **WHEN** any request to `/execute` completes (success or failure)
 - **THEN** the response body has exactly the keys `data`, `error`, and `meta`
 
-#### Scenario: Batch endpoint reuses the envelope per item
+#### Scenario: No batch endpoint
 
-- **WHEN** a request to `/batch` completes
-- **THEN** every `results[i]` entry carries the same `{data, error, meta}` envelope defined here
+- **WHEN** a client sends `POST /batch`
+- **THEN** the server responds `404` and executes nothing
 
 ### Requirement: Source resolution (script XOR key)
 
@@ -167,9 +164,8 @@ On a system-generated failure the `error` SHALL be a structured envelope
 without parsing strings. The HTTP status carrying that envelope SHALL be the projection of its
 `(success, retryable)` (see the status-projection requirement), so the status line and the
 envelope never contradict each other. Operator-owned non-retryable misconfiguration
-(`AUTH_REQUEST`, `S3_FORBIDDEN`, `RESOURCE_KIND_MISMATCH`) SHALL return `409` — a `4xx` (park),
-because retrying an unchanged misconfiguration cannot succeed even though the fix is the
-operator's.
+(`AUTH_REQUEST`, `RESOURCE_KIND_MISMATCH`) SHALL return `409`, a `4xx` (park), because retrying
+an unchanged misconfiguration cannot succeed even though the fix is the operator's.
 
 #### Scenario: Classified engine errors
 
@@ -188,7 +184,7 @@ operator's.
 
 #### Scenario: Operator misconfiguration parks at 409
 
-- **WHEN** a request fails with an operator-owned non-retryable code (`AUTH_REQUEST`, `S3_FORBIDDEN`, `RESOURCE_KIND_MISMATCH`)
+- **WHEN** a request fails with an operator-owned non-retryable code (`AUTH_REQUEST`, `RESOURCE_KIND_MISMATCH`)
 - **THEN** the response status is `409`
 
 ### Requirement: Response metadata
@@ -372,3 +368,4 @@ logs.
 
 - **WHEN** a handler records no log entries
 - **THEN** the response has no `logs` field and is otherwise identical to the prior `{data, error, meta, effects?}` contract
+

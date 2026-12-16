@@ -11,7 +11,7 @@
 //! during the workspace extraction; a curated [`LogicHost`]-style facade narrows it once
 //! the callable port lands.
 
-// Only the in-engine, code-carrying capabilities (`http`, SSRF-guarded; `s3`, signing) are built
+// Only the in-engine, code-carrying capability (`http`, SSRF-guarded) is built
 // in. Everything else is user-composed as a `CapabilityDef` (JS wrapper + `.d.ts` + trust
 // declaration + in-process `Egress` backend), injected through the capability registry.
 pub mod bytecode;
@@ -34,13 +34,11 @@ pub mod money;
 pub mod partition;
 pub mod pool;
 pub mod registry;
-#[cfg(feature = "s3")]
-pub mod s3;
 pub mod sandbox;
 pub mod types;
 // The SSRF classifier (`is_private_ip`/`block_private_ip`) is always compiled: the always-on
 // capability mux applies it to every `ScriptControlled` egress capability. Only the
-// `reqwest`-based connect-time resolver inside is gated to the in-engine `http`/`s3` clients.
+// `reqwest`-based connect-time resolver inside is gated to the in-engine `http` client.
 pub mod ssrf;
 pub mod sys;
 pub mod template;
@@ -59,6 +57,4 @@ pub use crate::host::{
     CapabilitySet, CodeRef, ExecMetrics, HostSettings, Invocation, LogicHost, Outcome,
 };
 pub use crate::pool::PoolStats;
-pub use crate::types::{
-    BASE_TYPES_DTS, HTTP_TYPES_DTS, S3_TYPES_DTS, def_fragments, generate_types_dts,
-};
+pub use crate::types::{BASE_TYPES_DTS, HTTP_TYPES_DTS, def_fragments, generate_types_dts};

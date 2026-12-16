@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 # The whole embed surface is runlet-core's public API: LogicHost (the HTTP-free callable port),
-# Invocation, Profile, ExecOutcome. `default-features = false` drops the `http`/`s3` features and
+# Invocation, Profile, ExecOutcome. `default-features = false` drops the `http` feature and
 # with them `reqwest`/`aws-lc-rs` — a deterministic desktop embed links no TLS/network stack and
 # needs no C toolchain beyond the one QuickJS already uses (MSVC on Windows, which Tauri requires
 # anyway). The value-utils ($ money, $std.datetime, …) live in the always-on core, so they work

@@ -25,8 +25,6 @@ use crate::engine::{
 use crate::http::HttpMetric;
 use crate::pool::{JsPool, PoolStats};
 use crate::registry::ScriptRegistry;
-#[cfg(feature = "s3")]
-use crate::s3::{S3Config, S3Metric};
 use crate::sys::SysConfig;
 
 /// A reusable, callable logic host.
@@ -40,7 +38,7 @@ pub struct LogicHost {
     pool: JsPool,
     /// Engine sandbox limits (timeout, `max_ops`, output cap, wildcard policy, …).
     limits: EngineConfig,
-    /// Relax the SSRF private-IP block for local-dev — the in-engine `http`/`s3` targets and the
+    /// Relax the SSRF private-IP block for local-dev — the in-engine `http` targets and the
     /// capability mux's `ScriptControlled` guard.
     allow_private_targets: bool,
     /// Registry resolving `CodeRef::Registered` keys to source.
@@ -56,7 +54,7 @@ pub struct LogicHost {
 pub struct HostSettings {
     /// Engine sandbox limits.
     pub limits: EngineConfig,
-    /// Relax the SSRF private-IP block (`http`/`s3`) — local-dev only.
+    /// Relax the SSRF private-IP block (`http`) — local-dev only.
     pub allow_private_targets: bool,
 }
 
@@ -72,7 +70,7 @@ pub enum CodeRef<'a> {
 /// Which capabilities to inject for an invocation (per-request, opt-in).
 ///
 /// The driver-backed capabilities are named in [`io`](Self::io) (their wrappers come from the
-/// host's registered [`CapabilityDef`]s); the in-engine `http`/`s3`/`sys` still carry their
+/// host's registered [`CapabilityDef`]s); the in-engine `http`/`sys` still carry their
 /// config here. Under [`Profile::Deterministic`] every I/O capability is withheld regardless
 /// (the boundary is enforced by the engine, not trusted here).
 #[derive(Debug, Clone, Copy)]
@@ -80,10 +78,6 @@ pub struct CapabilitySet<'a> {
     /// Allowed hosts for the `http` HTTP client (empty = `http` disabled).
     #[cfg(feature = "http")]
     pub allowed_hosts: &'a [String],
-    /// `s3` (object storage) config. Stays in-engine (pure `SigV4` presign, no driver), so it
-    /// still carries its config here unlike the driver-backed capabilities.
-    #[cfg(feature = "s3")]
-    pub s3: Option<&'a S3Config>,
     /// `$std` env/secrets context.
     pub sys: Option<&'a SysConfig>,
     /// Names of registered capabilities (from the host's builder registry) to enable for this
@@ -99,8 +93,6 @@ impl CapabilitySet<'_> {
     pub const NONE: CapabilitySet<'static> = CapabilitySet {
         #[cfg(feature = "http")]
         allowed_hosts: &[],
-        #[cfg(feature = "s3")]
-        s3: None,
         sys: None,
         io: &[],
     };
@@ -241,22 +233,19 @@ pub struct Outcome {
     pub metrics: ExecMetrics,
 }
 
-/// In-engine capability metrics drained from one execution (`http`/`s3`).
+/// In-engine capability metrics drained from one execution (`http`).
 ///
-/// The driver-backed capabilities (`db`/`mongo`/`mail`/`redis`/`amq`/`auth`) run in the wired
+/// The driver-backed capabilities run in the wired
 /// [`Egress`] adapter, not the engine, so their metrics are drained by the consumer straight from
-/// that adapter (see `fabric_backends::BackendSet`) — they don't ride here.
+/// that adapter — they don't ride here.
 #[derive(Debug, Default)]
-// With neither in-engine capability the struct is empty, so it can (and per the lint must) be
-// `Copy`; with `http` or `s3` it holds `Vec`s and cannot.
-#[cfg_attr(not(any(feature = "http", feature = "s3")), derive(Clone, Copy))]
+// With no in-engine capability the struct is empty, so it can (and per the lint must) be
+// `Copy`; with `http` it holds a `Vec` and cannot.
+#[cfg_attr(not(feature = "http"), derive(Clone, Copy))]
 pub struct ExecMetrics {
     /// HTTP (`http`) request metrics.
     #[cfg(feature = "http")]
     pub http: Vec<HttpMetric>,
-    /// `s3` operation metrics.
-    #[cfg(feature = "s3")]
-    pub s3: Vec<S3Metric>,
 }
 
 /// Resolved script source — borrowed (inline) or owned (a registry `Arc<str>` kept alive
@@ -280,7 +269,7 @@ impl ResolvedSource<'_> {
 
 impl LogicHost {
     /// Builds a host from a runtime pool, the script registry, and the engine [`HostSettings`],
-    /// with **no** registered capabilities (the deterministic / `http` / `s3`-only host). To
+    /// with **no** registered capabilities (the deterministic / `http`-only host). To
     /// compose capabilities, use [`builder`](Self::builder).
     #[must_use]
     pub fn new(pool: JsPool, registry: Arc<ScriptRegistry>, settings: HostSettings) -> Self {
@@ -402,8 +391,6 @@ impl LogicHost {
                 profile: inv.profile,
                 #[cfg(feature = "http")]
                 allowed_hosts: inv.caps.allowed_hosts,
-                #[cfg(feature = "s3")]
-                s3_config: inv.caps.s3,
                 sys_config: inv.caps.sys,
                 registry: Some(&self.capabilities),
                 enabled_io: inv.caps.io,
@@ -434,8 +421,6 @@ impl LogicHost {
             metrics: ExecMetrics {
                 #[cfg(feature = "http")]
                 http: result.http_metrics,
-                #[cfg(feature = "s3")]
-                s3: result.s3_metrics,
             },
         })
     }

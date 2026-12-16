@@ -29,19 +29,12 @@ axum = { version = "0.8", features = ["json"] }
 mimalloc = { version = "0.1", default-features = false }
 # `json` for structured stdout logs, `env-filter` for RUST_LOG-style level control.
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
-# -- observability (traces): OpenTelemetry, OTLP over gRPC to a local collector. `grpc-tonic`
-# WITHOUT any TLS feature ⇒ plaintext gRPC to an in-pod/localhost collector, so no second crypto
-# stack (`ring`) is linked (the collector, not the box, does TLS to the backend). Traces PUSH;
-# metrics stay Prometheus PULL. Versions are a compatible set: opentelemetry* 0.28 +
-# tracing-opentelemetry 0.29 (0.28 brought the thread-based BatchSpanProcessor, SdkTracerProvider,
-# and Resource::builder).
-opentelemetry = "0.28"
-opentelemetry_sdk = "0.28"
-opentelemetry-otlp = { version = "0.28", default-features = false, features = [
-    "grpc-tonic",
-    "trace",
-] }
-tracing-opentelemetry = "0.29"
+# -- observability: W3C `traceparent` correlation only (no span export). `trace` is the minimal
+# feature that compiles the propagator (`opentelemetry_sdk::propagation::TraceContextPropagator`)
+# and the `SpanContext` type — no gRPC stack (`tonic`/`prost`) is linked. Metrics stay Prometheus
+# PULL; logs are JSON to stdout via tracing-subscriber.
+opentelemetry = { version = "0.28", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.28", default-features = false, features = ["trace"] }
 
 # -- shared --
 serde = { version = "1", features = ["derive"] }
@@ -76,7 +69,7 @@ rquickjs = { version = "0.12", features = [
     "loader",
 ] }
 base64 = "0.22"
-# `clock` (⊇ `std` ⊇ `alloc`) — `$sys`/`s3` need RFC-3339 formatting + `Utc::now`. Declared
+# `clock` (⊇ `std` ⊇ `alloc`) — `$sys` needs RFC-3339 formatting + `Utc::now`. Declared
 # directly so a `--no-default-features` core build (no driver crates) still has them, rather
 # than relying on a driver to enable them transitively.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

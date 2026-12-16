@@ -1,8 +1,8 @@
 # Reach a database, cache or your own service 🔌
 
-The box ships **two built-in super-powers**: `http` (talk to the internet, or to a service you
-allowlist) and `s3` (signed upload/download links). It has **no** database, cache, queue or mail
-driver, and it holds **no** passwords. There are two ways to reach everything else:
+The box ships **one built-in super-power**: `http` (talk to the internet, or to a service you
+allowlist). It has **no** database, cache, queue, mail or object-storage driver, and it holds
+**no** passwords. There are two ways to reach everything else:
 
 ```
  (a) http → a local service          (b) your own binary
@@ -99,8 +99,8 @@ enables it for the run:
 - Every call is metered, counted against `max_ops`, and bounded by the run's deadline — a
   capability author can't opt out.
 
-The stock `runlet` server registers no `CapabilityDef`, so scripts there see `$std.http` and
-`$std.s3` only.
+The stock `runlet` server registers no `CapabilityDef`, so scripts there see `$std.http`
+only.
 
 ---
 

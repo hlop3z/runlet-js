@@ -52,8 +52,8 @@ class Runner:
                 print(f"       {json.dumps(resp)}")
 
     def check(self, name: str, ok: bool):
-        """Record a boolean assertion (for tests that post outside the default BASE_URL,
-        e.g. a dedicated telemetry box, where `test()` can't be used)."""
+        """Record a boolean assertion (for tests that post outside the default BASE_URL or need
+        non-body assertions, where `test()` can't be used)."""
         if ok:
             self.passed += 1
             print(f"  \033[32mPASS\033[0m {name}")
@@ -90,7 +90,7 @@ def _post(body: dict, headers: dict | None = None) -> dict | None:
 def _post_status(url: str, body: dict, headers: dict | None = None):
     """POST to an explicit URL, returning `(http_status, parsed_envelope)`. Unlike `_post`
     (which targets BASE_URL and hides the status), this keeps the status so a caller can assert
-    on the code â€” used by the dedicated boxes that run on their own ports."""
+    on the code."""
     data = json.dumps(body).encode()
     hdrs = {"Content-Type": "application/json"}
     if headers:
@@ -122,41 +122,6 @@ def _post_full(body: dict, headers: dict | None = None):
         return err.code, _parse_response(err.code, err.read()), err.headers
     except Exception:
         return None, None, None
-
-
-def _post_batch(items: list, headers: dict | None = None) -> dict | None:
-    """POST a list of items to `/batch`; returns the parsed body — `{results, meta}` on an
-    admitted batch, or a batch-level `{data, error, meta}` envelope on a 400 (empty/caps/malformed).
-    Hides the HTTP status like `_post` (partial failure is a 200 with per-item errors)."""
-    data = json.dumps({"items": items}).encode()
-    hdrs = {"Content-Type": "application/json"}
-    if headers:
-        hdrs.update(headers)
-    req = urllib.request.Request(f"{BASE_URL}/batch", data=data, headers=hdrs)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return _parse_response(resp.getcode(), resp.read())
-    except urllib.error.HTTPError as err:
-        return _parse_response(err.code, err.read())
-    except Exception:
-        return None
-
-
-def _post_batch_full(body: dict, headers: dict | None = None) -> dict | None:
-    """POST a full `/batch` body (may carry `before`/`shared`/`after` alongside `items`); returns the
-    parsed body. Hides the HTTP status like `_post_batch`."""
-    data = json.dumps(body).encode()
-    hdrs = {"Content-Type": "application/json"}
-    if headers:
-        hdrs.update(headers)
-    req = urllib.request.Request(f"{BASE_URL}/batch", data=data, headers=hdrs)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return _parse_response(resp.getcode(), resp.read())
-    except urllib.error.HTTPError as err:
-        return _parse_response(err.code, err.read())
-    except Exception:
-        return None
 
 
 def _parse_response(status: int, raw: bytes) -> dict:
@@ -441,6 +406,53 @@ def test_meta(t: Runner):
     t.test("has context_bytes",        h("return json(1, null);", {"a": 1}), lambda r: r["meta"]["context_bytes"] > 0)
     t.test("total = script + context", simple, lambda r: r["meta"]["total_input_bytes"] == r["meta"]["script_bytes"] + r["meta"]["context_bytes"])
     t.test("has exec_time_us",         simple, lambda r: r["meta"]["exec_time_us"] >= 0)
+
+    # Trace correlation: a valid W3C `traceparent` is continued into `meta.trace_id`; anything
+    # else (malformed, absent) degrades to a fresh UUID — correlation never fails a request.
+    tp = "0af7651916cd43dd8448eb211c80319c"
+    r_tp = _post(simple, headers={"traceparent": f"00-{tp}-b7ad6b7169203331-01"})
+    t.check("valid traceparent adopted into meta.trace_id",
+            bool(r_tp) and r_tp.get("meta", {}).get("trace_id") == tp)
+
+    r_bad = _post(simple, headers={"traceparent": "not-a-traceparent"})
+    tid_bad = (r_bad or {}).get("meta", {}).get("trace_id", "")
+    t.check("malformed traceparent falls back to a fresh UUID",
+            bool(r_bad) and len(tid_bad) == 36 and tid_bad != tp)
+
+    r_none = _post(simple)
+    tid_none = (r_none or {}).get("meta", {}).get("trace_id", "")
+    t.check("absent traceparent yields a fresh UUID",
+            bool(r_none) and len(tid_none) == 36)
+
+    # Log-line correlation: the server-side warn emitted for an engine error carries the same
+    # `trace_id` the response reports. Needs the harness-owned box's captured stdout.
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    log_path = os.path.join(repo, ".test-run", "stdout.log")
+    tp2 = os.urandom(16).hex()  # unique per run: a stale log file can't false-pass
+    r_err = _post(h_raw("function handler(ctx { }"),
+                   headers={"traceparent": f"00-{tp2}-b7ad6b7169203331-01"})
+    tid_err = (r_err or {}).get("meta", {}).get("trace_id", "")
+    if not os.path.exists(log_path):
+        print("  \033[33mSKIP\033[0m log-line trace_id check (external server; no captured stdout)")
+        return
+    time.sleep(0.5)
+    logged = False
+    with open(log_path, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            # tracing-subscriber's JSON layer nests event fields under `fields` and the current
+            # span's fields under `span`; either carrying the propagated id is a correlated line.
+            found = {(obj.get(k) or {}).get("trace_id") for k in ("fields", "span")}
+            if tp2 in found:
+                logged = True
+                break
+    t.check("engine-error log line carries the same trace_id as meta",
+            tid_err == tp2 and logged)
 
 
 def test_status_projection(t: Runner):
@@ -824,159 +836,6 @@ def test_partition_fairness(t: Runner):
            lambda _r: r3 is not None and r3.get("meta", {}).get("partition") == "header-wins")
 
 
-def test_batch(t: Runner):
-    """POST /batch: order preservation + per-item id echo, partial-failure isolation, item
-    isolation, batch-level caps (empty / over-max / malformed item), and the D6 response-size
-    truncation. Per-item size limits are also covered by the Rust unit tests; this section
-    exercises the deterministic surface end-to-end."""
-    t.section("Batch endpoint (/batch)")
-
-    def results_of(resp):
-        return resp.get("results", []) if isinstance(resp, dict) else []
-
-    # Order preservation + per-item id echo.
-    resp = _post_batch([
-        {"script": "function handler(){ return json(1, null); }", "id": "a"},
-        {"script": "function handler(){ return json(2, null); }", "id": "b"},
-        {"script": "function handler(){ return json(3, null); }", "id": "c"},
-    ])
-    rs = results_of(resp)
-    t.check("results preserve order and echo per-item id",
-            [r.get("data") for r in rs] == [1, 2, 3]
-            and [r.get("id") for r in rs] == ["a", "b", "c"]
-            and resp.get("meta", {}).get("items") == 3
-            and resp.get("meta", {}).get("ok") == 3)
-
-    # Partial failure is isolated — a throwing item errors, the others still succeed; still 200.
-    resp = _post_batch([
-        {"script": "function handler(){ return json(1, null); }"},
-        {"script": "function handler(){ throw new Error('boom'); }"},
-        {"script": "function handler(){ return json(3, null); }"},
-    ])
-    rs = results_of(resp)
-    t.check("partial failure is isolated (one item errors, the rest succeed)",
-            len(rs) == 3
-            and rs[0].get("data") == 1
-            and rs[1].get("error") is not None
-            and rs[2].get("data") == 3
-            and resp.get("meta", {}).get("ok") == 2
-            and resp.get("meta", {}).get("failed") == 1)
-
-    # Each item runs in a fresh global scope.
-    resp = _post_batch([
-        {"script": "globalThis.leak = 42; function handler(){ return json('set', null); }"},
-        {"script": "function handler(){ return json(typeof globalThis.leak, null); }"},
-    ])
-    rs = results_of(resp)
-    t.check("items are isolated (a global set by one is invisible to another)",
-            len(rs) == 2 and rs[1].get("data") == "undefined")
-
-    # Per-item envelope is the single-execute envelope (data/error/meta keys).
-    resp = _post_batch([{"script": "function handler(){ return json(7, null); }"}])
-    rs = results_of(resp)
-    t.check("per-item envelope carries data/error/meta",
-            len(rs) == 1 and set(rs[0].keys()) >= {"data", "error", "meta"} and rs[0]["data"] == 7)
-
-    # Empty batch → batch-level 400.
-    t.check("empty batch is rejected (EMPTY_BATCH)",
-            _err_code(_post_batch([])) == "EMPTY_BATCH")
-
-    # Over the item cap (default 25) → batch-level 400 before any item runs.
-    over = [{"script": "function handler(){ return json(1, null); }"} for _ in range(26)]
-    t.check("over-max batch is rejected (BATCH_TOO_LARGE)",
-            _err_code(_post_batch(over)) == "BATCH_TOO_LARGE")
-
-    # Malformed item (both script and key) fails only itself.
-    resp = _post_batch([
-        {"script": "function handler(){ return json(1, null); }", "key": "also-a-key"},
-        {"script": "function handler(){ return json(2, null); }"},
-    ])
-    rs = results_of(resp)
-    t.check("malformed item fails only itself (SCRIPT_XOR_KEY)",
-            len(rs) == 2 and _err_code(rs[0]) == "SCRIPT_XOR_KEY" and rs[1].get("data") == 2)
-
-    # D6: an item that would push the response past the cap is truncated to a size-limit envelope
-    # (the harness box sets a small batch.max_response_bytes) — the earlier item still returns.
-    resp = _post_batch([
-        {"script": "function handler(){ return json(1, null); }"},
-        {"script": "function handler(){ return json('x'.repeat(5000), null); }"},
-    ])
-    rs = results_of(resp)
-    t.check("response-size cap truncates the offending item (BATCH_RESPONSE_TRUNCATED)",
-            len(rs) == 2 and rs[0].get("data") == 1
-            and _err_code(rs[1]) == "BATCH_RESPONSE_TRUNCATED")
-
-    # Fairness (D2): a large slow batch on one partition is bounded to its fair share of the pool and
-    # cannot starve a single request on another partition — the rest of the batch queues.
-    import concurrent.futures
-    slow_item = {"script": "function handler(){ var x=0; for(var i=0;i<20000000;i++){x+=i;} return json(x>0, null); }"}
-
-    def big_batch():
-        _post_batch([dict(slow_item) for _ in range(10)], headers={"X-Partition-Key": "batch-noisy"})
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-        bg = ex.submit(big_batch)
-        time.sleep(0.1)  # let the batch ramp and occupy its fair-share slots
-        good = _post({"script": "function handler(){ return json('ok', null); }"},
-                     headers={"X-Partition-Key": "batch-good"})
-        bg.result()
-    t.check("a large batch does not starve another partition's single request",
-            good is not None and good.get("data") == "ok")
-
-    # --- Lifecycle: before / shared / after (batch-lifecycle-phases, RQ1-RQ3) ---
-
-    # before → items → after end-to-end: before produces a value merged over the shared seed, every
-    # item reads it via ctx.shared, and after reduces the full per-item results into the summary.
-    resp = _post_batch_full({
-        "before": {"script": "function handler(){ return json({ n: 10, k: 2 }, null); }"},
-        "shared": {"k": 1, "seed_only": 9},
-        "items": [
-            {"script": "function handler(ctx){ return json(ctx.shared.n, null); }"},
-            {"script": "function handler(ctx){ return json(ctx.shared.n, null); }"},
-            {"script": "function handler(ctx){ return json(ctx.shared.n, null); }"},
-        ],
-        "after": {"script": "function handler(ctx){ var s=0; ctx.results.forEach(function(r){ s+=r.data; }); return json({ sum: s, seed: ctx.shared.seed_only, k: ctx.shared.k }, null); }"},
-    })
-    rs = results_of(resp)
-    summary = resp.get("summary") if isinstance(resp, dict) else None
-    t.check("lifecycle before/shared/after: items read shared, after reduces to summary",
-            len(rs) == 3
-            and [r.get("data") for r in rs] == [10, 10, 10]
-            and isinstance(summary, dict)
-            and summary.get("sum") == 30            # after summed all three item results
-            and summary.get("seed") == 9            # the shared seed is visible
-            and summary.get("k") == 2)              # before wins the seed/before key collision
-
-    # Backward compat: a plain batch (no lifecycle) carries no summary/summary_error.
-    resp = _post_batch([{"script": "function handler(){ return json(1, null); }"}])
-    t.check("a plain batch omits summary/summary_error",
-            isinstance(resp, dict) and "summary" not in resp and "summary_error" not in resp)
-
-    # before is a barrier: a throwing before aborts the whole batch non-200 with no items run.
-    resp = _post_batch_full({
-        "before": {"script": "function handler(){ throw new Error('boom'); }"},
-        "items": [{"script": "function handler(){ return json(1, null); }"}],
-        "after": {"script": "function handler(){ return json('never', null); }"},
-    })
-    t.check("a throwing before is a barrier (non-200, no results, no summary)",
-            isinstance(resp, dict) and resp.get("error") is not None
-            and "results" not in resp and "summary" not in resp)
-
-    # after is best-effort: a throwing after keeps the 200 with results intact + a summary_error.
-    resp = _post_batch_full({
-        "items": [
-            {"script": "function handler(){ return json(1, null); }"},
-            {"script": "function handler(){ return json(2, null); }"},
-        ],
-        "after": {"script": "function handler(){ throw new Error('reduce failed'); }"},
-    })
-    rs = results_of(resp)
-    t.check("a throwing after keeps 200 + results, reports summary_error",
-            len(rs) == 2 and [r.get("data") for r in rs] == [1, 2]
-            and resp.get("summary") is None
-            and _err_code({"error": resp.get("summary_error")}) is not None)
-
-
 def test_metrics(t: Runner):
     """The /metrics endpoint exposes Prometheus counters/gauges that move with traffic."""
     t.section("Observability (/metrics)")
@@ -1223,18 +1082,18 @@ def _start_servers() -> list:
         "scripts_dir": os.path.join(repo, "tests", "scripts"),
         "modules_dir": merged_modules,
         "engine": {"max_concurrent_executions": 6, "max_concurrent_per_partition": 2},
-        # Small batch response cap so the /batch section can exercise the D6 truncation guard with
-        # cheap items; the item/input caps keep their generous defaults.
-        "batch": {"max_response_bytes": 4096},
     }
     with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as fh:
         json.dump(box_cfg, fh)
 
     subprocess.run(["cargo", "build", "-p", "runlet"], cwd=repo, check=True)
     bindir = os.path.join(repo, "target", "debug")
+    # Capture stdout so the log-line trace_id correlation check can read the box's JSON logs.
+    log_path = os.path.join(run_dir, "stdout.log")
+    logf = open(log_path, "w", encoding="utf-8")  # noqa: SIM115 (held for the child's lifetime)
     runlet = subprocess.Popen(
         [os.path.join(bindir, "runlet")], cwd=run_dir,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=logf, stderr=subprocess.STDOUT)
     return [runlet]
 
 
@@ -1302,93 +1161,19 @@ def test_removed_config_refused(t: Runner):
             _boot_exits("removed-events", {"server": server, "events": {"enabled": True}}))
 
 
-def _start_telemetry_box(port: int = 3011):
-    """Start a dedicated `runlet` with tracing enabled, pointed at an OTLP endpoint nothing is
-    listening on. Exercises three things at once: W3C `traceparent` propagation into
-    `meta.trace_id`, fail-open export (the request must still succeed with the collector down), and
-    structured JSON logs on stdout. Returns `(proc, url, log_path)` or `(None, None, None)`."""
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    run_dir = os.path.join(repo, ".test-run", "telemetry")
-    os.makedirs(run_dir, exist_ok=True)
-    cfg = {
-        "server": {"host": "127.0.0.1", "port": port},
-        # Nothing listens on :4317 â€” the tonic channel is lazy, so export just fails in the
-        # background (drop-on-full) while requests proceed (fail-open, design D6).
-        "telemetry": {
-            "otlp_endpoint": "http://127.0.0.1:4317",
-            "sample_ratio": 1.0,
-            "service_name": "runlet-test",
-        },
-    }
-    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh)
+def test_removed_endpoints(t: Runner):
+    """`POST /batch` no longer exists: the route is gone, so the box answers 404."""
+    t.section("Removed endpoints")
+    data = json.dumps({"items": []}).encode()
+    req = urllib.request.Request(
+        f"{BASE_URL}/batch", data=data, headers={"Content-Type": "application/json"})
     try:
-        subprocess.run(["cargo", "build", "-p", "runlet"], cwd=repo, check=True)
+        with urllib.request.urlopen(req, timeout=10):
+            t.check("POST /batch is 404", False)
+    except urllib.error.HTTPError as err:
+        t.check("POST /batch is 404", err.code == 404)
     except Exception:
-        return None, None, None
-    binpath = os.path.join(repo, "target", "debug", "runlet")
-    log_path = os.path.join(run_dir, "stdout.log")
-    logf = open(log_path, "w", encoding="utf-8")  # noqa: SIM115 (held for the child's lifetime)
-    proc = subprocess.Popen(
-        [binpath], cwd=run_dir, stdout=logf, stderr=subprocess.STDOUT)
-    url = f"http://127.0.0.1:{port}/execute"
-    probe = h("return json(1, null);")
-    for _ in range(40):
-        st, _r = _post_status(url, probe)
-        if st is not None:
-            return proc, url, log_path
-        time.sleep(0.5)
-    proc.terminate()
-    return None, None, None
-
-
-def test_telemetry_tracing(t: Runner):
-    """OpenTelemetry tracing + structured logs: a propagated W3C `traceparent` becomes
-    `meta.trace_id`; without one the box starts its own 32-hex root id; the request succeeds even
-    though the collector is unreachable (fail-open); and stdout is structured JSON."""
-    t.section("OpenTelemetry tracing + structured logs")
-    proc, url, log_path = _start_telemetry_box()
-    if proc is None:
-        print("  \033[33mSKIP\033[0m telemetry box failed to build/start â€” asserts skipped\n")
-        return
-    try:
-        script = h("return json(1, null);")
-        is_hex32 = lambda s: len(s) == 32 and all(c in "0123456789abcdef" for c in s)
-
-        # 1. Propagation: the box continues the edge trace, so meta.trace_id == the traceparent id.
-        tp_trace = "0af7651916cd43dd8448eb211c80319c"
-        st, r = _post_status(url, script, {"traceparent": f"00-{tp_trace}-b7ad6b7169203331-01"})
-        tid = (r or {}).get("meta", {}).get("trace_id", "")
-        t.check("traceparent continued into meta.trace_id",
-                st == 200 and tid == tp_trace)
-
-        # 2. No traceparent: a fresh box-rooted 32-hex trace id, and the request still succeeds
-        #    (fail-open â€” the OTLP collector is down).
-        st2, r2 = _post_status(url, script)
-        tid2 = (r2 or {}).get("meta", {}).get("trace_id", "")
-        t.check("box starts its own trace when no traceparent (fail-open success)",
-                st2 == 200 and is_hex32(tid2) and tid2 != tp_trace)
-
-        # 3. Structured logging: stdout carries at least one valid JSON log object.
-        time.sleep(0.5)
-        json_lines = 0
-        with open(log_path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    json.loads(line)
-                    json_lines += 1
-                except ValueError:
-                    pass
-        t.check("server emits structured JSON logs to stdout", json_lines > 0)
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
+        t.check("POST /batch is 404", False)
 
 
 def main():
@@ -1423,20 +1208,19 @@ def main():
     test_isolation_under_concurrency(t)
     test_bulkhead(t)
     test_partition_fairness(t)
-    test_batch(t)
+    test_removed_endpoints(t)
     test_metrics(t)
     test_esm(t)
     test_hasura(t)
     test_logs_channel(t)
 
-    # Telemetry + boot-guard tests each spin up their own dedicated box on a loopback port, so
-    # they run only when this harness owns the local build/run (skipped when pointed at an
-    # already-running / remote server via JSBOX_URL).
+    # The boot-guard test spins up its own dedicated box on a loopback port, so it runs only when
+    # this harness owns the local build/run (skipped when pointed at an already-running / remote
+    # server via JSBOX_URL).
     if procs:
-        test_telemetry_tracing(t)
         test_removed_config_refused(t)
     else:
-        print("\n  \033[33mSKIP\033[0m telemetry + boot-guard tests (external server; harness didn't start it)\n")
+        print("\n  \033[33mSKIP\033[0m boot-guard tests (external server; harness didn't start it)\n")
 
     t.summary()
 

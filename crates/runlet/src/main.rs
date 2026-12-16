@@ -47,21 +47,15 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
               splitting it would scatter the one-shot setup state across helpers"
 )]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
-    // Load config first so telemetry init can read its `telemetry` block. A load failure returns
-    // before any subscriber is installed; the error propagates from `main` and is printed.
+    // Structured JSON logs to stdout. A load failure returns before any subscriber is installed;
+    // the error propagates from `main` and is printed.
     let config_path = PathBuf::from("config.json");
     let config = Config::load(&config_path)?;
 
-    // Structured JSON logs to stdout (always) + optional OTLP tracing (when `otlp_endpoint` is
-    // set). Held for the process lifetime; flushed on graceful shutdown so buffered spans export.
-    let telemetry_guard = telemetry::init(&telemetry::TelemetrySettings {
-        otlp_endpoint: config.telemetry.otlp_endpoint.clone(),
-        sample_ratio: config.telemetry.sample_ratio,
-        service_name: config.telemetry.service_name.clone(),
-    });
+    telemetry::init();
 
     // Install `aws-lc-rs` as the single process-wide rustls provider — reused by every TLS
-    // path (the `http`/`s3` clients) so the binary links one crypto
+    // path (the `http` client) so the binary links one crypto
     // stack. `Err` just means a default was already installed; either way we're set.
     if aws_lc_rs::default_provider().install_default().is_err() {
         tracing::warn!("rustls crypto provider was already installed");
@@ -136,7 +130,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let registry = Arc::new(script_registry);
     // The callable logic host owns the pool + engine limits; the HTTP front is one consumer of it
     // (a non-HTTP scheduler could be another). It drives no I/O itself. The box ships **zero**
-    // capability defs: the built-ins `http`/`s3` are in-engine, and driver-backed capabilities are
+    // capability defs: the built-in `http` is in-engine, and driver-backed capabilities are
     // **user-composed** `CapabilityDef`s in an embedder's own binary — so the stock server exposes
     // no `$std.io`.
     let host = LogicHost::builder(
@@ -163,25 +157,15 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: max_concurrent,
         access_token,
-        batch: config.batch,
         timeout_retryable: config.timeout_retryable,
         retry_after_seconds: config.retry_after_seconds,
         default_currency: config.default_currency.map(Arc::from),
     };
 
-    // `/batch` gets its own (larger) body limit sized to the combined-input cap so a batch is not
-    // capped by the single-execute body limit; item-count + combined-input bytes are re-checked
-    // after parse (decide gate: axum DefaultBodyLimit layer + post-parse checks). The route layer is
-    // innermost, so it overrides the router-wide default for this route only.
-    let batch_body_limit = config.batch.max_input_bytes.max(body_limit);
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/metrics", get(handler::metrics))
         .route("/execute", post(handler::execute))
-        .route(
-            "/batch",
-            post(handler::batch).layer(DefaultBodyLimit::max(batch_body_limit)),
-        )
         .layer(DefaultBodyLimit::max(body_limit))
         .with_state(state);
 
@@ -202,10 +186,6 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     // axum has drained in-flight requests (so every `host.run` has returned); reject any
     // stragglers and dispose the warm runtime pool before exit.
     host_lifecycle.shutdown();
-
-    // Flush + shut down the tracer provider so buffered spans are exported before exit (no-op
-    // when tracing is disabled).
-    telemetry_guard.shutdown();
 
     info!("server shut down gracefully");
     Ok(())

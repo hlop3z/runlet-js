@@ -18,8 +18,6 @@ fn run_exec(script: &str) -> ExecResult {
         profile: Profile::Full,
         #[cfg(feature = "http")]
         allowed_hosts: &[],
-        #[cfg(feature = "s3")]
-        s3_config: None,
         sys_config: None,
         registry: None,
         enabled_io: &[],

@@ -135,7 +135,6 @@ mod tests {
             (ErrorOwner::Caller, "SCRIPT_TOO_LARGE", 413),
             (ErrorOwner::Caller, "CONTEXT_TOO_LARGE", 413),
             (ErrorOwner::Operator, "AUTH_REQUEST", 409),
-            (ErrorOwner::Operator, "S3_FORBIDDEN", 409),
             (ErrorOwner::Operator, "RESOURCE_KIND_MISMATCH", 409),
             (ErrorOwner::Operator, "EGRESS_PROTOCOL", 409),
             (ErrorOwner::Caller, "SCRIPT_NOT_FOUND", 404),

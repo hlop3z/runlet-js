@@ -38,7 +38,6 @@ script that do **not** pass the mux are, exhaustively:
 | Authority | Where it lives | Why it bypasses the mux | Its own control |
 |---|---|---|---|
 | `http` | in-engine (`http.rs`), script-controlled URL | carries in-engine reqwest code, not an egress backend | the SSRF guard (allowlist + private-IP block + connect-time DNS pinning) is applied in-module and cannot be forgotten |
-| `s3` | in-engine (`s3.rs`), operator-configured endpoint | pure SigV4 signing, no egress round-trip | SSRF-checks the operator endpoint host before signing; performs only signing |
 | wall clock | ambient JS (`Date`, `Date.now`) | JS runtime primitive, not a capability | removed under `Profile::Deterministic` (see below) |
 | entropy / RNG | ambient JS (`Math.random`), `$std.crypto.uuid` | JS runtime primitive | removed under `Profile::Deterministic` |
 | `datetime` clock | `$std.datetime.now` | injected utility, not I/O | removed under `Profile::Deterministic` |
@@ -120,7 +119,7 @@ datetime) see ~2×. Orthogonally, per-release `run_gc` became amortized (one swe
    how to pull the outbound `(host, port)` out of the payload, and the framework then applies the
    same allowlist + private-IP block `http` applies — pre-connect, inside the mux. `Ok(None)`
    means the action has no outbound target (allowed); `Err` denies fail-closed. No standard
-   capability is script-controlled-through-the-mux (`http`/`s3` are in-engine), so this powers the
+   capability is script-controlled-through-the-mux (`http` is in-engine), so this powers the
    extension point; a config-named target (a database the operator configures) is
    `OperatorSupplied` (no SSRF restriction).
 
@@ -162,5 +161,5 @@ runnable version is [`examples/kv-capability`](../../examples/kv-capability/src/
 A `ScriptControlled` capability instead declares `Trust::ScriptControlled(SsrfPolicy::new(allowlist,
 extractor))`, and the mux applies the SSRF guard pre-connect. Per-capability metrics surface under
 `meta.io.<name>`; regenerate `container/types.d.ts` with `runlet_core::generate_types_dts` (a golden
-test guards drift). The stock `runlet` binary composes **no** `CapabilityDef`: it exposes `http`/`s3`
+test guards drift). The stock `runlet` binary composes **no** `CapabilityDef`: it exposes `http`
 only.

@@ -1,7 +1,7 @@
 //! HTTP handler for the `/execute` endpoint: the single-execute path plus the shared
-//! router state. The batch fan-out, response assembly, security gates, telemetry, and data
-//! types live in submodules; this module owns `execute`/`run_execute`/`execute_blocking` and
-//! re-exports the submodule surface used by the router (`main.rs`) and the tests.
+//! router state. The response assembly, security gates, telemetry, and data types live in
+//! submodules; this module owns `execute`/`run_execute`/`execute_blocking` and re-exports the
+//! submodule surface used by the router (`main.rs`) and the tests.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,43 +18,24 @@ use runlet_core::engine::{EngineError, LogLevel};
 use runlet_core::host::{CapabilitySet, Invocation, LogicHost, Outcome};
 use runlet_core::sandbox;
 
-mod batch;
-mod batch_items;
 mod gates;
-mod lifecycle;
 mod response;
 mod telemetry;
 mod types;
 
 // Submodule surface re-exported for the router (`main.rs`) and this module's single-execute path.
-pub(crate) use batch::{
-    BatchEnv, BatchItem, ItemErrorEnvelope, ItemSuccessEnvelope, RenderedItem, batch,
-};
-pub(crate) use batch_items::BatchItemCtx;
-pub(crate) use batch_items::{
-    build_shared_context, context_with_reserved, render_error_item, run_batch_item,
-};
 pub(crate) use gates::{
     admit, base_error_meta, enforce_auth, header_partition, malformed_request_response,
     request_error, resolve_partition, resolve_script,
 };
-pub(crate) use lifecycle::{render_slots, run_after_phase, run_before_phase};
 pub(crate) use response::{
-    Envelope, Meta, engine_error_response, projected_error_response, success_response,
-    system_error_response,
+    Meta, engine_error_response, projected_error_response, success_response, system_error_response,
 };
-pub(crate) use telemetry::{
-    build_request_span, build_response, current_trace_id, metrics, record_capability_latencies,
-    record_partition_attr,
-};
-pub(crate) use types::{
-    AppState, ExecRequest, RAW_NULL, RequestConfig, RespCfg, ScriptSource, default_context,
-};
+pub(crate) use telemetry::{build_request_span, build_response, metrics, record_partition_attr};
+pub(crate) use types::{AppState, ExecRequest, RAW_NULL, RequestConfig, RespCfg, ScriptSource};
 
 // Names referenced only from this module's #[cfg(test)] submodules (via `super::`). Gated so the
 // non-test bin build doesn't flag them as unused re-exports.
-#[cfg(test)]
-pub(crate) use batch::BatchRequest;
 #[cfg(test)]
 pub(crate) use gates::request_authorized;
 #[cfg(test)]
@@ -64,7 +45,7 @@ pub(crate) use runlet_core::engine::{Effect, LogEntry};
 #[cfg(test)]
 pub(crate) use runlet_core::errors::ErrorEnvelope;
 #[cfg(test)]
-pub(crate) use serde_json::value::RawValue;
+pub(crate) use types::default_context;
 
 /// Executes a JS `handler(context)` and returns `{data, error, meta}` JSON.
 ///
@@ -76,11 +57,14 @@ pub(crate) async fn execute(
     headers: HeaderMap,
     payload: Result<Json<ExecRequest>, JsonRejection>,
 ) -> AxumResponse {
-    // Wrap the whole request in a span that continues the edge trace (or starts a fresh root);
-    // the partition attribute and the terminal outcome are recorded on it from within via
-    // `Span::current()`, so no threading is needed through the pipeline.
-    let span = build_request_span(&headers);
-    run_execute(state, headers, payload).instrument(span).await
+    // Wrap the whole request in a span carrying the resolved correlation `trace_id` (propagated
+    // from the edge's `traceparent`, else a fresh UUID); the partition attribute and the
+    // terminal outcome are recorded on it from within via `Span::current()`, so no threading is
+    // needed through the pipeline.
+    let (span, trace_id) = build_request_span(&headers);
+    run_execute(state, headers, payload, trace_id)
+        .instrument(span)
+        .await
 }
 
 /// The `/execute` request pipeline. Runs inside the request span built by [`execute`], so
@@ -89,15 +73,12 @@ pub(crate) async fn run_execute(
     state: AppState,
     headers: HeaderMap,
     payload: Result<Json<ExecRequest>, JsonRejection>,
+    trace_id: String,
 ) -> AxumResponse {
     // Edge service credential (defense in depth) — reject before any body work.
     if let Some(rejected) = enforce_auth(&state, &headers) {
         return rejected;
     }
-
-    // The active OTel trace id: propagated from the edge when a `traceparent` was present, the
-    // box-started root id when tracing is enabled, or a fresh UUID when tracing is off.
-    let trace_id = current_trace_id();
 
     let req = match payload {
         Ok(Json(req)) => req,
@@ -219,9 +200,9 @@ pub(crate) struct ExecuteBlocking {
     default_currency: Option<Arc<str>>,
 }
 
-/// Runs one invocation to completion on a blocking thread — the shared execute core for `/execute`
-/// and each `/batch` item. Runs the invocation under the full-capability profile on the
-/// `spawn_blocking` pool (`QuickJS` is synchronous and must never block a runtime worker).
+/// Runs one invocation to completion on a blocking thread — the shared execute core. Runs the
+/// invocation under the full-capability profile on the `spawn_blocking` pool (`QuickJS` is
+/// synchronous and must never block a runtime worker).
 pub(crate) async fn execute_blocking(
     params: ExecuteBlocking,
 ) -> Result<Result<Outcome, EngineError>, task::JoinError> {
@@ -240,7 +221,6 @@ pub(crate) async fn execute_blocking(
         // defaults.
         let caps = CapabilitySet {
             allowed_hosts: &config.allowed_hosts,
-            s3: config.s3.as_ref(),
             sys: config.sys.as_ref(),
             io: &[],
         };
@@ -269,9 +249,6 @@ mod log_mirror_tests;
 
 #[cfg(test)]
 mod partition_tests;
-
-#[cfg(test)]
-mod batch_tests;
 
 #[cfg(test)]
 mod execute_status_tests;

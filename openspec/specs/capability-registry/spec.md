@@ -103,20 +103,20 @@ SHALL NOT be able to bypass these controls.
 ### Requirement: Bounded and enumerated mux-bypass surface
 
 The host SHALL enumerate every authority reachable from a script that is not mediated by the
-capability mux — the in-engine `http` and `s3` capabilities, and ambient primitives such as the
-wall clock, entropy/RNG, and process exit — as a reviewed bypass of the central enforcement. Under
+capability mux as a reviewed bypass of the central enforcement. That set is the in-engine `http`
+capability plus ambient primitives such as the wall clock, entropy/RNG and process exit. Under
 the deterministic profile these ambient authorities SHALL be removed from the context, not merely
-gated; a registered-but-disabled import is not acceptable.
+gated. A registered-but-disabled import is not acceptable.
 
 #### Scenario: Ambient authority is removed, not gated, under deterministic profile
 
 - **WHEN** an invocation runs with the deterministic profile
 - **THEN** the neutralized ambient authorities (time, randomness — the `datetime` clock and `$std` crypto entropy) are absent from the context such that a script cannot re-reach them, rather than present-but-stubbed in a way that could be un-gated by a later change
 
-#### Scenario: In-engine capabilities are declared as mux bypasses
+#### Scenario: The in-engine capability is declared as a mux bypass
 
-- **WHEN** the `http` or `s3` capability is injected (they carry their own in-engine code and do not route through the egress mux)
-- **THEN** each still enforces its own trust model — `http` applies the SSRF guard, `s3` performs only signing — and both are documented in the enumerated bypass surface so the omission from central mediation is a reviewed decision, not an oversight
+- **WHEN** the `http` capability is injected (it carries its own in-engine code and does not route through the egress mux)
+- **THEN** it still enforces its own trust model by applying the SSRF guard, and it is documented in the enumerated bypass surface, so its omission from central mediation is a reviewed decision rather than an oversight
 
 ### Requirement: Deterministic profile excludes all I/O capabilities
 
@@ -130,18 +130,18 @@ regardless of request config or registration.
 
 ### Requirement: Built-in capability set
 
-The box SHALL ship exactly two in-engine built-in capabilities: `http` (script-controlled URL,
-SSRF-guarded) and `s3` (signing). It SHALL NOT ship any driver-backed capability wrapper
-(`db`/`mongo`/`mail`/`redis`/`amq`/`auth`) and SHALL NOT ship any out-of-process egress (broker or
-box-direct). `$std.io` SHALL exist only as the in-process channel that registered, enabled
-`CapabilityDef` wrappers route through; the stock server registers none and therefore exposes no
-`$std.io`. Additional capabilities SHALL be user-composed via the `CapabilityDef` mechanism, which
-the framework SHALL continue to expose.
+The box SHALL ship exactly one in-engine built-in capability: `http` (script-controlled URL,
+SSRF-guarded). It SHALL NOT ship any object-store signing capability (`s3`) or any driver-backed
+capability wrapper (`db`/`mongo`/`mail`/`redis`/`amq`/`auth`), and it SHALL NOT ship any
+out-of-process egress (broker or box-direct). `$std.io` SHALL exist only as the in-process channel
+that registered, enabled `CapabilityDef` wrappers route through. The stock server registers none
+and therefore exposes no `$std.io`. Additional capabilities SHALL be user-composed via the
+`CapabilityDef` mechanism, which the framework SHALL continue to expose.
 
-#### Scenario: Only the built-ins are present in the stock server
+#### Scenario: Only the built-in is present in the stock server
 
 - **WHEN** a request runs under `Profile::Full` on the stock `runlet` server
-- **THEN** `$std.http` and `$std.s3` are available subject to their config, and `$std.io`, `db`, `mongo`, … are `undefined`
+- **THEN** `$std.http` is available subject to its config, and `$std.s3`, `$std.io`, `db`, `mongo`, … are `undefined`
 
 #### Scenario: A user-composed capability is injected like a built-in
 
@@ -155,9 +155,9 @@ the framework SHALL continue to expose.
 
 ### Requirement: Minimal core build
 
-The core crate SHALL build with default features disabled linking no network I/O, and SHALL
-expose exactly two capability features: `http` and `s3` (the in-engine, code-carrying
-capabilities). The former per-driver-capability features SHALL NOT exist.
+The core crate SHALL build with default features disabled and link no network I/O. It SHALL
+expose exactly one capability feature, `http` (the in-engine, code-carrying capability). The
+former `s3` feature and the per-driver-capability features SHALL NOT exist.
 
 #### Scenario: Deterministic-only consumer
 
@@ -166,7 +166,7 @@ capabilities). The former per-driver-capability features SHALL NOT exist.
 
 #### Scenario: Vestigial features removed
 
-- **WHEN** a consumer enables a removed feature name (e.g. `db`) on the core crate
+- **WHEN** a consumer enables a removed feature name (e.g. `s3` or `db`) on the core crate
 - **THEN** the build fails with an unknown-feature error (registration replaces feature gating)
 
 ### Requirement: Per-name capability routing
@@ -202,3 +202,4 @@ in its own process. Neither path SHALL require an external broker or sibling rep
 
 - **WHEN** a consumer builds a host with a `CapabilityDef` bound to an in-process backend
 - **THEN** that capability's calls are serviced in-process with no broker or extra transport configured
+

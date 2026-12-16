@@ -39,7 +39,7 @@ pub(crate) struct Meta {
     /// Execution time in microseconds.
     pub(crate) exec_time_us: u128,
     /// Per-capability operation metrics, keyed by capability name — one entry per capability the
-    /// request actually used (empty ones omitted). `http`/`s3` come from the engine outcome; every
+    /// request actually used (empty ones omitted). `http` comes from the engine outcome; every
     /// entry is the same per-op metric shape (`meta.io.<name>`).
     pub(crate) io: BTreeMap<String, Value>,
 }
@@ -76,11 +76,10 @@ impl Meta {
         self
     }
 
-    /// Attaches the per-capability metrics (`http`/`s3`, from the engine outcome) into the dynamic
+    /// Attaches the per-capability metrics (`http`, from the engine outcome) into the dynamic
     /// `meta.io` map. Only capabilities that actually ran get an entry.
     pub(crate) fn with_metrics(mut self, metrics: ExecMetrics) -> Self {
         insert_io(&mut self.io, "http", metrics.http);
-        insert_io(&mut self.io, "s3", metrics.s3);
         self
     }
 }

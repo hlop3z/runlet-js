@@ -13,15 +13,15 @@ the **attack** it closes, and the **control**. Status is tracked here as work la
    `allowed_hosts`). Today: **no authN in jsbox**; relies entirely on a gateway/NetworkPolicy.
 2. **Script → host process** — QuickJS sandbox (mem/stack/timeout/op caps; `eval`/`Proxy`
    removed). Design is trending toward *untrusted, customer-authored* scripts.
-3. **Script-chosen target → outside world** — `http` is SSRF-guarded (script picks URL); `s3`
-   targets come from the caller's `config.s3`. A composed `CapabilityDef` declares its `Trust`
+3. **Script-chosen target → outside world** — `http` is SSRF-guarded (script picks URL).
+   A composed `CapabilityDef` declares its `Trust`
    (`ScriptControlled` ⇒ the framework applies the same SSRF guard).
 
 > **Note.** The driver capabilities referenced in the historical log below (`mail.rs`,
-> `db`/`redis`/`amq`/`auth`) are no longer in the box, and the egress broker / box-direct
-> `local_resources` path was removed on `drop-egress-broker`. The box ships only two in-engine
-> built-ins (`http`, `s3`); the SSRF controls recorded here remain and were extended for the
-> `http` targeted-local (`host:port`) allowlist.
+> `db`/`redis`/`amq`/`auth`, and the `s3` signer) are no longer in the box, and the egress
+> broker / box-direct `local_resources` path was removed on `drop-egress-broker`. The box
+> ships only one in-engine built-in (`http`); the SSRF controls recorded here remain and were
+> extended for the `http` targeted-local (`host:port`) allowlist.
 
 ## Work items
 
@@ -86,8 +86,7 @@ audited residual gaps were closed (all incremental, no redesign):
   only `http`/`https` — a non-http(s) URL or a cross-protocol redirect (`file://`/`gopher://`/…)
   is a deterministic `HTTP_SSRF_BLOCKED`, no longer relying on reqwest's supported-scheme set.
 - **Shared connect-time pinning** (`ssrf.rs`): `SsrfResolver`/`resolve_filtered` extracted into
-  `ssrf.rs` and installed on the `s3` list/delete/send client too, so operator-endpoint
-  operations pin the classifier-validated address (presign stays pure sign-time host validation).
+  `ssrf.rs`, so outbound operations pin the classifier-validated address at connect time.
 - **Classifier completeness** (`ssrf.rs`): deprecated IPv4-compatible IPv6 `::a.b.c.d`, multicast
   (`224.0.0.0/4`, `ff00::/8`), and reserved/future (`240.0.0.0/4`) now blocked; alt-encoded
   literals (decimal/octal/hex/short-form) pinned by our own regression tests (D4) rather than
