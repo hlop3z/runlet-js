@@ -66,10 +66,10 @@ treat a non-2xx response's `effects` as a *partial* trail.
 
 ## Deliberate non-goals (each reuses this same captured stream)
 
-- **Durable disposition** — routing effects into the per-tenant `events.rs` stream (the durable
-  billing/audit outbox seam). v1 disposition is "the trusted caller disposes via the response."
-- **Per-kind authorization** — gating effects by `kind` via `authz.rs`. Designing `kind` in now is
-  precisely what keeps that follow-on from re-breaking the API.
+- **Durable disposition** — the box never stores or forwards effects itself. Disposition is "the
+  gateway disposes via the response."
+- **Per-kind authorization** — gating effects by `kind` is a gateway concern. Designing `kind` in
+  now is precisely what lets a gateway do that without re-breaking the API.
 - **Incrementally streamed effects** (SSE) for progress / agent output. Effects still flush at run
   end.
 - **The batch path** (`POST /batch`) surfacing effects.

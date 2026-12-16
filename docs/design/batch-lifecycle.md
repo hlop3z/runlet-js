@@ -24,9 +24,8 @@ concurrent phase touches no shared mutable state — the box's "every request in
 waits on anything" invariant holds exactly.
 
 The two phases are ordinary invocations: they pass the **same per-invocation gates an item gets**
-(size, authz, per-tenant quota debit, capability profile, events) and are billed as their own
-invocations, so a batch with a lifecycle is never a cheaper unit of work than the equivalent single
-requests. They do **not** consume `batch.max_items` slots (they are fixed per-batch overhead), and
+(size, admission, capability profile) and count as their own invocations, so a batch with a
+lifecycle is never a cheaper unit of work than the equivalent single requests. They do **not** consume `batch.max_items` slots (they are fixed per-batch overhead), and
 the shared context is bounded by `batch.max_shared_bytes`. `before` is a **barrier** (any failure
 aborts the whole batch non-200, no item runs); `after` is **best-effort** (a failure keeps the 200
 with `results` intact and reports `summary_error`) — a failed reducer must not discard the

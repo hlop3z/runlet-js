@@ -93,9 +93,10 @@ branch on without parsing strings; `meta.trace_id` correlates it with server log
 [`docs/99-errors.md`](docs/99-errors.md) for the full contract.
 
 A handler that calls [`emit(kind, value)`](#emitkind-value--tagged-effects) also gets a
-top-level `effects` array (`[{ kind, value }]`); it is omitted when nothing was emitted. When the
-trusted gateway requests diagnostic capture, a top-level `logs` array
-([`log.*`](#log--diagnostic-logging)) is also attached; it is omitted otherwise.
+top-level `effects` array (`[{ kind, value }]`); it is omitted when nothing was emitted. A handler
+that logs via [`log.*`](#log--diagnostic-logging) gets a top-level `logs` array, likewise omitted
+when nothing was logged. An optional request field `"log_level"` (`trace`…`error`) lowers or raises
+the log floor for that one request; an unknown level is a `400 MALFORMED_REQUEST`.
 
 ### Batch execution
 
@@ -136,9 +137,9 @@ contract:
 - **Partial failure is normal.** An admitted batch returns **HTTP 200**; a per-item failure
   lands in `results[i].error` and is counted in `meta.failed`. Only batch-level rejections
   (auth, malformed body, or the caps below) use a non-200 `{data, error, meta}` response.
-- **Per item, not per batch.** Each item passes the same validation, admission, per-tenant
-  quota, and — in trusted mode — capability authorization as a single request. A batch is N
-  requests in cost and accounting, never a way to slip an operation past a per-request gate.
+- **Per item, not per batch.** Each item passes the same validation and admission as a single
+  request, and its `meta` carries the same usage figures. A batch is N requests in cost, never a
+  way to slip an oversize item past a per-request gate. Batch items do not return `logs`.
 - **Bounded.** `batch.max_items` and `batch.max_input_bytes` bound the request (oversize ⇒
   `400`); `batch.max_response_bytes` bounds the response — an item that would exceed it is
   truncated to a `BATCH_RESPONSE_TRUNCATED` error envelope rather than buffered. A single
@@ -181,8 +182,7 @@ locking, so items stay pure and nothing waits on anything:
   reports the classified error as a top-level **`summary_error`** — a failed reducer never
   discards the successfully-mapped rows.
 - **`before`/`after` are full invocations.** They pass the same per-invocation gates an item
-  does (size, authz, per-tenant quota, capability profile) and are billed as their own
-  invocations, but they do **not** count against `batch.max_items`. The shared context is bounded
+  does (size, admission, capability profile) and count as their own invocations, but they do **not** count against `batch.max_items`. The shared context is bounded
   by `batch.max_shared_bytes` (default `4mb`); an over-cap shared context aborts as a `before`
   barrier.
 - **Fully backward compatible.** A batch body with no `before`/`shared`/`after` behaves exactly
@@ -321,12 +321,12 @@ function handler(ctx) {
   overrides a bound one).
 - **Lossy + bounded:** capped at 256 entries / 256 KB per entry / 1 MB total per execution; an
   oversize entry is truncated. Entries logged before a handler throws are still captured.
-- **Routing is platform policy, not the script's choice.** Logs stream to a per-tenant diagnostic
-  channel and — only when the trusted gateway requests it — are mirrored inline on the response as
-  a top-level `logs` list. A caller cannot force capture.
+- **Returned, not routed.** Captured entries come back on the `/execute` response as a top-level
+  `logs` list (on success and failure). The script cannot pick a sink; where logs go next — a
+  playground, a log store, nowhere — is the gateway's decision.
 
 **`log` vs `emit`:** `emit` is what the run *did* (platform-facing, always-on, part of the
-reproducible outputs — billing/audit/intent); `log` is how it *went* (developer-facing,
+reproducible outputs — decisions/intent); `log` is how it *went* (developer-facing,
 level-filtered, lossy, outside the reproducible contract). See
 [`docs/design/diagnostic-logging.md`](docs/design/diagnostic-logging.md) for the rationale.
 
@@ -804,10 +804,9 @@ Optional `config.json` in the working directory. All fields have defaults:
 | `scripts_dir`                  | _(unset)_     | Directory of registered scripts for execute-by-key. Unset = inline `script` only; `key` requests answer `SCRIPT_NOT_FOUND`.                                                                                                                                                                                                     |
 | `modules_dir`                  | _(unset)_     | Directory of injectable ES modules for handler `import`. Unset = `import` never resolves. See [ES modules](#es-modules-import--export).                                                                                                                                                                                        |
 | `access_token`                 | _(unset)_     | Shared-secret bearer token gating `/execute` (constant-time compared); `/health` and `/metrics` stay open. Required on a non-loopback bind unless `allow_unauthenticated` is set.                                                                                                                                               |
+| `assert_network_isolation`     | `false`       | Operator assertion that the bind is reachable only through the gateway. Required to run an SSRF relaxation (`debug`, `engine.allow_wildcard_hosts`) on a non-loopback bind. |
 | `allow_unauthenticated`        | `false`       | Explicit opt-out: allow a non-loopback bind with no `access_token` (auth terminated upstream). Without it, an exposed tokenless bind **refuses to start** (fail-closed).                                                                                                                                                        |
-| `trusted`                      | _(off)_       | Trusted-identity ("nexus edge") mode: `{ enabled, assert_network_isolation, headers, capability_entitlements, quota }`. Derives tenant/user identity from edge-injected headers; refuses an exposed bind unless isolation is asserted. See [`docs/design/multitenant-trust.md`](docs/design/multitenant-trust.md).              |
 | `telemetry`                    | _(off)_       | Tracing/logging: `{ otlp_endpoint, sample_ratio, service_name }`. No `otlp_endpoint` (default) = structured JSON logs only, no OTLP export.                                                                                                                                                                                     |
-| `events`                       | _(off)_       | Per-tenant usage + audit event emission: `{ enabled, buffer }` (default `false` / `4096`). Non-blocking, drop-on-full.                                                                                                                                                                                                          |
 | `timeout_retryable`            | `true`        | Whether a wall-clock `TIMEOUT` is classified retryable (`true ⇒ 503` retry, `false ⇒ 422` park). The box can't tell a slow dependency from a slow algorithm — flip it `false` for compute-heavy deterministic workloads. Governs **only** `TIMEOUT`; `MEMORY_LIMIT`/op-cap stay non-retryable (`422`) regardless.                |
 | `retry_after_seconds`          | `1`           | Seconds advertised in the `Retry-After` header on a retryable `503`/`500` (capacity, quota, dependency outage, retryable timeout). The status says "retry", this bounds the backoff.                                                                                                                                            |
 

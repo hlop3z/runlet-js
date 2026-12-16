@@ -69,9 +69,9 @@ pub struct EngineConfig {
     /// not a byte size.
     pub max_emit_kind_len: usize,
     /// Diagnostic-log level floor (D6): a `log.<level>` call below this is discarded in the JS
-    /// wrapper before any serialization. Default `info` (the industry production default). The
-    /// trusted gateway MAY lower this per-request for a capture run (OQ2), threaded via the
-    /// invocation rather than this static config.
+    /// wrapper before any serialization. Default `info` (the industry production default). A
+    /// request MAY lower it for one invocation (OQ2), threaded via the invocation rather than this
+    /// static config.
     pub log_level: LogLevel,
     /// Maximum diagnostic-log entries captured per execution (default 256). A call beyond the cap
     /// records nothing — a plain count, not a byte size.

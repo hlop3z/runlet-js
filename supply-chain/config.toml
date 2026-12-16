@@ -378,10 +378,6 @@ criteria = "safe-to-deploy"
 version = "0.3.100"
 criteria = "safe-to-deploy"
 
-[[exemptions.jsonwebtoken]]
-version = "10.4.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.libc]]
 version = "0.2.186"
 criteria = "safe-to-deploy"
@@ -1000,10 +996,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zerofrom-derive]]
 version = "0.1.7"
-criteria = "safe-to-deploy"
-
-[[exemptions.zeroize_derive]]
-version = "1.5.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zerotrie]]

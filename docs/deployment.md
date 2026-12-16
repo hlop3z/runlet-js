@@ -6,7 +6,7 @@ built-ins** — `http` and `s3` — and links no network drivers and holds no ba
 credentials. Any other service (a database, cache, queue, mail relay, …) is reached over
 `$std.http` to a service you run and allowlist (§5). This guide is the operator's checklist for
 running it safely under load. Depth lives in the design notes
-([resilience.md](design/resilience.md), [multitenant-trust.md](design/multitenant-trust.md));
+([resilience.md](design/resilience.md));
 this page is the "what to actually set, and why" synthesis.
 
 ## First run (Docker)
@@ -41,7 +41,7 @@ way. For anything past a quickstart, mount a full config over `/app/config.json`
 > - [ ] Bulkhead (`max_concurrent_executions`) set to bound blocking threads and downstream load.
 > - [ ] Global per-tenant fairness lives at the gateway; runlet's is a per-pod backstop only.
 > - [ ] Backend credentials live **only** in the services you put behind `http` — never in the box's config or the request; secrets via `config.sys`.
-> - [ ] Trusted-identity mode only behind the nexus edge: `trusted.assert_network_isolation` asserted **and** enforced out of band with a NetworkPolicy.
+> - [ ] The box is reachable **only** through your gateway (NetworkPolicy), which owns identity, authorization, quota, billing and log routing (§7).
 > - [ ] k8s: SIGTERM grace ≥ `timeout_ms`, `/health` probes, HPA on CPU or bulkhead headroom.
 > - [ ] `task supply-chain` (audit + deny + vet) wired as a CI gate.
 
@@ -154,45 +154,31 @@ the one component with the fleet-wide view (rate limiting, often Redis-backed). 
 split: **gateway = global per-key policy** (reject over-quota before fan-out); **runlet = per-pod
 bulkhead + per-pod partition backstop** for sticky-routing / hot-key / gateway-gap cases. Pass
 the key via the `X-Partition-Key` header (it wins over a `partition` body field; both are
-caller-set, never script-set) and it's echoed back in `meta.partition`. In trusted-identity
-mode (§7) the caller-asserted key is **ignored** — fairness is keyed off the trusted tenant id.
+caller-set, never script-set) and it's echoed back in `meta.partition`. Without a key a request
+runs in the shared default partition. The same key also namespaces the handler bytecode cache, so
+the gateway should set it **per tenant** (§7).
 
-## 7. Trusted-identity mode (multi-tenant behind the nexus edge)
+## 7. The gateway contract
 
-Off by default. Enable the `trusted` block only when the box runs **behind the nexus
-edge** — an upstream that authenticates callers and injects identity headers the box then
-trusts blindly. Full model: [multitenant-trust.md](design/multitenant-trust.md).
+The box knows nothing about tenants or users. It runs scripts safely and fairly and reports
+everything; the gateway in front of it decides what that means. Concretely, the gateway:
 
-- **The boot guard (do not fight it).** With `trusted.enabled: true` on a non-loopback
-  bind, the box **refuses to start** unless `trusted.assert_network_isolation: true`. That
-  flag is your assertion — enforced out of band with a k8s `NetworkPolicy` — that only the
-  edge can reach the bind. There is no TLS/JWT fallback once headers are trusted, so
-  isolation is the whole security story.
-- **Headers.** Defaults: `x-workspace-id`, `x-user-id`, `x-user-roles`,
-  `x-user-entitlements`, `x-user-suspended`, `x-auth-anonymous`, `x-tenant-plan`,
-  `x-tenant-scope`. Every name is overridable under `trusted.headers` so edge↔box drift is
-  pinned in one place. The edge must set the scope header to `acting` per request
-  (acting-org assurance, N5) — a tenant-scoped request without it is rejected fail-closed.
-- **What flips on.** Anonymous and suspended principals are rejected; the caller-asserted
-  `X-Partition-Key` is dropped and Tier 5 fairness + the bytecode-cache namespace key off
-  the trusted tenant id.
-- **Authorization + quota (optional).** `trusted.capability_entitlements` maps a
-  capability name (`"http"`/`"s3"`) to the
-  entitlement/role a member must hold; an unlisted name is ungated. `trusted.quota` gates
-  per-tenant in-flight usage by plan (from
-  the plan header): an unknown plan gets the most restrictive configured limit, and an
-  **empty** `plans` map while enabled denies everything — fail-closed, never unbounded.
-- **Principal-kind admission (optional).** `trusted.allowed_principal_kinds` restricts the
-  box to a set of principal kinds (`"user"`/`"apikey"`/`"service"`). Empty (the default)
-  admits every kind. When non-empty, a request is admitted only if its verified
-  `principal_kind` is in the list; any other kind — **including an absent one** — is
-  rejected with `403 PRINCIPAL_KIND_FORBIDDEN`. The intended shape is a **dedicated box per
-  kind** (a user-box `["user","apikey"]`, a service-box `["service"]`) that scales and is
-  routed independently. Because kind comes **only** from a verified contract, a non-empty
-  list **requires `trusted.contract.enabled`** and each entry must be a known kind — the
-  boot guard refuses to start otherwise (a typo like `"services"` is a startup error, not a
-  silent all-deny). `on_behalf_of` does not promote an api-key to a `user` for this gate.
-- Identity rides **spans, logs, and events** as attributes — never metric labels (§10).
+- **Is the only way in.** Run the box with `access_token` set (the boot guard refuses a
+  non-loopback bind without it) and restrict network access with a `NetworkPolicy` so only the
+  gateway can reach `/execute` and `/batch`. The token plus the network placement are the box's
+  whole caller-security story.
+- **Owns identity, authorization and quota.** Authenticate the caller, decide whether they may run
+  the script and which `config` (hosts, `s3`, `sys`) they may pass, and enforce plan limits
+  **before** forwarding. The box applies no per-caller policy.
+- **Sets `X-Partition-Key` per tenant.** It is the fairness bucket and the handler bytecode-cache
+  namespace (§6). Use `tenant:bucket` if you want finer fairness.
+- **Meters and routes outputs.** Usage figures ride each response's `meta` (timing, byte counts,
+  per-capability op counts); `effects` and `logs` come back on the response. Billing, audit trails,
+  and log storage (or dropping `logs` before an end user sees them) are gateway decisions.
+
+A config that still carries the removed `trusted` or `events` section **refuses to start**, naming
+the section — so an upgrade can't silently drop a policy you thought was enforced. Move
+`trusted.assert_network_isolation` to the top-level `assert_network_isolation`.
 
 ## 8. Secrets
 
@@ -238,8 +224,9 @@ ID across the mesh for support.
 **Three signals, hybrid transport.** Metrics stay **Prometheus PULL** (`/metrics`, above) — the
 low-cardinality, always-scrapable pillar. Logs are **structured JSON to stdout** (the collector
 tails them, so a collector outage never loses logs). Traces **PUSH via OTLP** to a collector.
-Identity (tenant/user/plan) rides **traces and logs** as attributes — **never** metric labels (the
-cardinality rule: identity would explode Prometheus series at multi-tenant scale).
+The box records no caller identity; the request span carries the outcome and the partition key
+(an attribute, **never** a metric label). Put tenant/user on the gateway's own spans — the trace
+continues across edge → box, so they land in the same trace.
 
 **Enable tracing** with a `telemetry` config block:
 
@@ -258,52 +245,8 @@ cardinality rule: identity would explode Prometheus series at multi-tenant scale
   edge `traceparent` decision is always honored; the collector does tail-sampling for errors/slow.
 - Export is non-blocking (batch processor, drop-on-full) and fail-open: an unreachable collector
   never fails startup or a request. On graceful shutdown buffered spans are flushed.
-- **Edge propagation (N6):** for one trace across edge → box, the nexus edge must inject
-  a W3C `traceparent`; the box continues it. Until then, box-rooted traces still work. See
-  `docs/design/nexus-upstream-requirements.md` (N6).
-
-**Per-tenant usage + audit events** (billing/quota-tuning + the compliance trail). Enable with an
-`events` block:
-
-```json
-"events": { "enabled": true, "buffer": 4096, "block_timeout_ms": 5, "log_buffer": 8192 }
-```
-
-- One **unified, versioned event** per request to a dedicated **stdout JSON stream** (distinct from
-  the app logs — route on the envelope: `{v, event_id, ts, tenant, user, plan, trace_id, type}`):
-  a `usage` event per executed request (outcome, exec time, input bytes, per-capability op counts),
-  and an `audit` event per request — `allowed`, or `denied` with a reason code (anonymous /
-  suspended / tenant-less / acting-scope / entitlement / quota / oversized / egress / overload).
-- Identity (tenant/user/plan) rides **events**, never metric labels (cardinality). Events are
-  **unsampled** (every request) — unlike traces.
-- **The durable at-least-once outbox is the box's stdout, not on-box storage.** In the target
-  control-plane deployment the container runtime persists the box's stdout to a node-local log file,
-  and a **checkpointing collector** tails that file into the control plane's billing ingest,
-  deduplicating on **`event_id`**. That file + collector *is* the durable outbox — the box stays
-  stateless (no volume, no disk-full mode, no rotation on the box). **This is a deployment
-  requirement:** if you enable `events` for billing/compliance, you must run a checkpointing
-  stdout collector that survives box restarts, or you lose the durability guarantee.
-- **Usage/audit emission is bounded block-with-timeout, not drop-on-full** (billing-grade-event-hop /
-  D1). The precious usage/audit channel (`buffer`, sized generously — default `4096`) briefly waits
-  up to `block_timeout_ms` (default `5`) for capacity and only drops-and-counts if the channel is
-  *still* saturated when that window expires. A momentarily full channel never silently drops a
-  billing/audit event; the request path is never blocked beyond the small timeout. Diagnostic `log`
-  events ride a **separate** channel (`log_buffer`) that stays best-effort drop-on-full (D4), so log
-  volume can never drop a usage/audit event.
-- **`runlet_events_dropped_total` is an SLO / alert signal, not a routine gauge.** With
-  block-with-timeout + a generous buffer it stays at zero under normal load, so **any** increment
-  means a usage/audit event was actually dropped after waiting for capacity — a genuine
-  revenue/compliance leak. **Alert on `increase(runlet_events_dropped_total[…]) > 0`** and treat a
-  trip as an incident (raise `buffer`, shorten the writer's tail, or scale). The separate
-  `runlet_log_events_dropped_total` (diagnostic logs) remains a routine best-effort gauge.
-- **Graceful shutdown flushes the precious channel:** on SIGTERM the box drains buffered usage/audit
-  events to stdout before exit (bounded so it can never hang), minimizing the crash-window loss.
-- **Deferred: an on-box durable `DurableSink`** (redb-backed, behind the same `Sink` port, keyed on
-  `event_id`) is documented as **adopt-later** (design D3), triggered when a **no-collector,
-  standalone box must itself be billing-grade** (own end-to-end durability across restarts without a
-  node-side log tail). It adds no dependency today — the control-plane model above already provides
-  the durable outbox, and the `Sink` port + `event_id` make it a drop-in impl swap, not an
-  emission-site rewrite.
+- **Edge propagation:** for one trace across gateway → box, the gateway injects a W3C
+  `traceparent`; the box continues it. Without one, box-rooted traces still work.
 
 ## 11. Supply chain
 

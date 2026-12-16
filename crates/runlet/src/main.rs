@@ -1,13 +1,8 @@
 //! runlet: A sandboxed JS execution service powered by `QuickJS` (HTTP front for `runlet-core`).
 
-mod authz;
 mod config;
-mod contract;
 mod ct;
-mod events;
 mod handler;
-mod identity;
-mod quota;
 mod status;
 mod telemetry;
 
@@ -33,9 +28,7 @@ use runlet_core::pool::JsPool;
 use runlet_core::registry::ScriptRegistry;
 
 use crate::config::Config;
-use crate::contract::ContractVerifier;
-use crate::handler::{AppState, TrustedRuntime};
-use crate::quota::TenantQuota;
+use crate::handler::AppState;
 
 /// Use `mimalloc` as the global allocator for better small-allocation performance.
 /// `QuickJS` benefits significantly (~20-40%) from this via the `rust-alloc` feature.
@@ -68,7 +61,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     });
 
     // Install `aws-lc-rs` as the single process-wide rustls provider — reused by every TLS
-    // path (the `http`/`s3` clients, the contract JWKS fetch) so the binary links one crypto
+    // path (the `http`/`s3` clients) so the binary links one crypto
     // stack. `Err` just means a default was already installed; either way we're set.
     if aws_lc_rs::default_provider().install_default().is_err() {
         tracing::warn!("rustls crypto provider was already installed");
@@ -115,54 +108,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     }
     let modules = Arc::new(module_registry);
 
-    // Capture the `/execute` bearer token before the engine config moves into the pool. In
-    // trusted-header mode this is the edge→box service credential.
+    // Capture the `/execute` bearer token (the gateway→box service credential) before the engine
+    // config moves into the pool.
     let access_token: Option<Arc<str>> = config.access_token.clone().map(Arc::from);
     info!(
         execute_auth = access_token.is_some(),
         "/execute bearer auth"
-    );
-
-    // Build the signed-contract verifier when the opt-in `trusted.contract` sub-mode is enabled (the
-    // boot guard already ensured its config is complete). Its own reqwest client reuses the process
-    // rustls/aws-lc-rs stack; the JWKS is fetched lazily on the first request, so boot never blocks
-    // on the identity plane.
-    let contract = if config.trusted.enabled && config.trusted.contract.enabled {
-        let jwks_client = reqwest::Client::builder().build()?;
-        Some(Arc::new(ContractVerifier::new(
-            &config.trusted.contract,
-            jwks_client,
-        )))
-    } else {
-        None
-    };
-
-    // Build the trusted-identity runtime (header names, member-authz gate, per-tenant quota, and the
-    // optional contract verifier) when trusted-header mode is enabled; `None` keeps the single-tenant,
-    // caller-asserted behavior.
-    let trusted = config.trusted.enabled.then(|| {
-        let quota = config
-            .trusted
-            .quota
-            .enabled
-            .then(|| TenantQuota::new(config.trusted.quota.plans.clone()));
-        Arc::new(TrustedRuntime {
-            headers: config.trusted.headers.clone(),
-            capability_entitlements: config.trusted.capability_entitlements.clone(),
-            allowed_principal_kinds: config.trusted.allowed_principal_kinds.clone(),
-            quota,
-            contract,
-        })
-    });
-    info!(
-        trusted_mode = trusted.is_some(),
-        quota = trusted
-            .as_ref()
-            .is_some_and(|runtime| runtime.quota.is_some()),
-        contract = trusted
-            .as_ref()
-            .is_some_and(|runtime| runtime.contract.is_some()),
-        "trusted-identity mode"
     );
 
     let js_pool = JsPool::new(config.engine, modules)?;
@@ -202,27 +153,6 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     // disposed after axum has drained in-flight requests.
     let host_lifecycle = host.clone();
 
-    // Per-tenant usage + audit event pipeline (Change C): a bounded, non-blocking writer task
-    // streaming JSON events to stdout. `None` when disabled — every emit site is then a no-op.
-    let (event_pipeline, event_sink, event_dropped, log_event_dropped) = if config.events.enabled {
-        let (pipeline, sink) = events::EventPipeline::spawn(
-            config.events.buffer,
-            config.events.log_buffer,
-            config.events.block_timeout(),
-        );
-        let dropped = pipeline.dropped_handle();
-        let log_dropped = pipeline.log_dropped_handle();
-        info!(
-            buffer = config.events.buffer,
-            log_buffer = config.events.log_buffer,
-            block_timeout_ms = config.events.block_timeout_ms,
-            "per-tenant events enabled"
-        );
-        (Some(pipeline), Some(sink), Some(dropped), Some(log_dropped))
-    } else {
-        (None, None, None, None)
-    };
-
     let state = AppState {
         host,
         registry,
@@ -233,10 +163,6 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: max_concurrent,
         access_token,
-        trusted,
-        events: event_sink,
-        event_dropped,
-        log_event_dropped,
         batch: config.batch,
         timeout_retryable: config.timeout_retryable,
         retry_after_seconds: config.retry_after_seconds,
@@ -280,12 +206,6 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     // Flush + shut down the tracer provider so buffered spans are exported before exit (no-op
     // when tracing is disabled).
     telemetry_guard.shutdown();
-
-    // Best-effort flush of buffered events: the router (and its event sink) has been dropped with
-    // `app`, so the channel is closed; await the writer draining the remainder.
-    if let Some(pipeline) = event_pipeline {
-        pipeline.shutdown().await;
-    }
 
     info!("server shut down gracefully");
     Ok(())

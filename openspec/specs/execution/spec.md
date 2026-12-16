@@ -87,17 +87,19 @@ module mode by the presence of a top-level `export`.
 Each execution SHALL run in a fresh QuickJS context with no global scope leaking between
 requests, under operator-configured memory, stack, wall-clock timeout, and operation-count
 limits, with `eval` and `Proxy` removed before the handler runs. Any cross-request compilation
-or bytecode cache SHALL be namespaced by the trusted tenant identity, so identical source from
-different tenants never shares a cache entry (no cross-tenant dedup or compile-timing leak).
+or bytecode cache of handler source SHALL be namespaced by the request's resolved partition key,
+so identical source submitted under different partition keys never shares a cache entry (no
+cross-partition dedup or compile-timing leak). Requests with no partition key share the default
+namespace.
 
 The engine MAY precompile the **injected framework and value-util surface** (the standard
 library scaffolding, bridges, capability wrappers, and value-util wrappers it injects into every
 context) to bytecode once and load that bytecode into each fresh context. Such precompiled
 injected code SHALL be reused as **compiled code only, never as retained state**: every execution
 still receives a fresh context whose global scope reflects no prior request. Because the injected
-surface is operator-fixed and identical for all tenants, its bytecode is NOT tenant-scoped and
-carries no per-tenant or per-request data — only tenant-submitted *handler* source remains subject
-to the tenant-namespaced cache rule above.
+surface is operator-fixed and identical for all callers, its bytecode is NOT partition-scoped and
+carries no per-partition or per-request data — only submitted *handler* source remains subject
+to the partition-namespaced cache rule above.
 
 A wall-clock `TIMEOUT` SHALL take its `retryable` value from the operator-configured
 `timeout_retryable` flag (default `true`), because the engine cannot distinguish a transient
@@ -136,10 +138,10 @@ so they SHALL be non-retryable (`422`) regardless of the flag.
 - **WHEN** a handler exceeds `max_ops` external operations
 - **THEN** the offending capability call fails with an operation-limit error
 
-#### Scenario: Compilation cache does not cross tenants
+#### Scenario: Compilation cache does not cross partitions
 
-- **WHEN** two different tenants submit byte-identical source
-- **THEN** each tenant's compilation is cached under its own tenant namespace and neither observes the other's cache entry
+- **WHEN** two requests with different partition keys submit byte-identical source
+- **THEN** each compilation is cached under its own partition namespace and neither observes the other's cache entry
 
 ### Requirement: Input validation before execution
 
@@ -345,38 +347,28 @@ identical to the prior `{data, error, meta}` contract.
 - **WHEN** an `/execute` request runs a handler that never calls `emit`
 - **THEN** the response is well-formed with an empty or absent `effects` list and is otherwise identical to the prior `{data, error, meta}` contract
 
-### Requirement: /execute response carries a gateway-gated diagnostic logs channel
+### Requirement: /execute response carries the diagnostic logs channel
 
-The `/execute` response SHALL carry a top-level `logs` list of structured diagnostic entries when the
-**trusted gateway** requests diagnostic capture for that request, and SHALL omit the field
-otherwise. When present it SHALL appear on **both** the success and error paths (capture-on-failure).
-The field is additive: the existing `data`, `error`, `meta`, and `effects` fields and the HTTP
-status-class projection are unchanged, and a response for which no logs were requested SHALL be
-identical to the prior `{data, error, meta, effects?}` contract. The capture request SHALL be
-honored only from the trusted gateway; a debug/capture flag asserted by an untrusted caller SHALL
-NOT cause logs to be surfaced.
+The `/execute` response SHALL carry a top-level `logs` list of the structured diagnostic entries
+captured for the request whenever at least one entry was recorded, and SHALL omit the field when
+none was. When present it SHALL appear on **both** the success and error paths
+(capture-on-failure), bounded by the per-execution log limits. The field is additive: the existing
+`data`, `error`, `meta`, and `effects` fields and the HTTP status-class projection are unchanged,
+and a handler that never logs at or above the floor SHALL receive a response identical to the prior
+`{data, error, meta, effects?}` contract. No request header or caller flag is needed to receive
+logs.
 
-#### Scenario: A trusted debug run surfaces logs inline
+#### Scenario: A run that logs surfaces its logs
 
-- **WHEN** the trusted gateway requests diagnostic capture and the handler calls `log.info(...)` and
-  returns normally
-- **THEN** the 2xx response carries a `logs` list including that entry, alongside the usual
-  `data`/`error`/`meta`
+- **WHEN** a handler calls `log.info(...)` and returns normally
+- **THEN** the 2xx response carries a `logs` list including that entry, alongside the usual `data`/`error`/`meta`
 
-#### Scenario: A failing trusted debug run surfaces the partial trail
+#### Scenario: A failing run surfaces the partial trail
 
-- **WHEN** the trusted gateway requests diagnostic capture and the handler logs, then produces an
-  error
+- **WHEN** a handler logs and then produces an error
 - **THEN** the non-2xx response still carries the entries logged before the failure
 
-#### Scenario: A normal request omits the logs field
+#### Scenario: A run that never logs omits the field
 
-- **WHEN** a request runs without the trusted gateway requesting diagnostic capture
-- **THEN** the response has no `logs` field and is otherwise identical to the prior
-  `{data, error, meta, effects?}` contract
-
-#### Scenario: A caller-asserted debug flag does not surface logs
-
-- **WHEN** an untrusted caller sets a debug/capture flag in the request but the trusted gateway did
-  not request capture
-- **THEN** the response carries no `logs` field
+- **WHEN** a handler records no log entries
+- **THEN** the response has no `logs` field and is otherwise identical to the prior `{data, error, meta, effects?}` contract

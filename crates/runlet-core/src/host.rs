@@ -127,8 +127,8 @@ pub struct Invocation<'a> {
     /// `None` = global. Typically the caller's partition key.
     pub cache_namespace: Option<&'a str>,
     /// Per-request diagnostic-log level floor override (D6/OQ2). `None` uses the host's configured
-    /// `EngineConfig.log_level`; the trusted gateway lowers it for a capture run so the playground
-    /// gets `debug`/`trace` while production stays `info`+.
+    /// `EngineConfig.log_level`; a caller lowers it (e.g. the HTTP front's `log_level` request field)
+    /// to get `debug`/`trace` for one invocation while the default stays `info`+.
     pub log_level: Option<LogLevel>,
     /// Resolved default currency for `$` / `money` construction (`config.currency` else the operator
     /// `default_currency`). `None` leaves the construction cascade fallback unset.
@@ -205,8 +205,8 @@ impl<'a> Invocation<'a> {
         self
     }
 
-    /// Overrides the diagnostic-log level floor for this request (D6/OQ2). The trusted gateway
-    /// lowers it for a capture run so the playground gets `debug`/`trace`.
+    /// Overrides the diagnostic-log level floor for this request (D6/OQ2), e.g. to get
+    /// `debug`/`trace` for one invocation.
     #[must_use]
     pub const fn log_level(mut self, level: LogLevel) -> Self {
         self.log_level = Some(level);

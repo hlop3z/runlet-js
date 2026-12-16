@@ -58,30 +58,25 @@ transactionality guarantee. The batch endpoint provides no sequential-execution 
 ### Requirement: Per-item admission, limits, and accounting
 
 Each batch item SHALL individually pass the same per-request machinery as a single execute:
-input validation and size limits, bulkhead admission, per-partition fairness, per-tenant
-quota debit, and (when events are enabled) one usage event and one audit event per item. A
-batch SHALL NOT constitute a cheaper unit of admission, quota, or billing than N single
-requests.
+input validation and size limits, bulkhead admission, and per-partition fairness. A batch SHALL
+NOT constitute a cheaper unit of admission than N single requests, and per-item response `meta`
+SHALL carry the same usage figures a single execute reports, so a gateway can meter a batch per
+item.
 
 #### Scenario: Fairness holds under a large batch
 
-- **WHEN** a tenant submits a batch larger than its per-partition concurrency cap while another tenant runs requests
-- **THEN** the batch's items queue through the tenant's own fairness allowance and the other tenant's latency is unaffected
+- **WHEN** a partition submits a batch larger than its per-partition concurrency cap while another partition runs requests
+- **THEN** the batch's items queue through the partition's own fairness allowance and the other partition's latency is unaffected
 
-#### Scenario: Quota debits per item
+#### Scenario: Size limits apply per item
 
-- **WHEN** a tenant with N remaining quota executions submits a batch of N+1 items
-- **THEN** exactly N items can be admitted and the excess item fails with the same quota-exceeded error a single request would receive
+- **WHEN** one batch item's script or context exceeds the single-execute size limit
+- **THEN** that item fails with the same input-validation error a single request would receive, and the other items still run
 
-#### Scenario: One usage event per executed item
+#### Scenario: Per-item usage is reported in item meta
 
-- **WHEN** events are enabled and a batch of 3 items executes
-- **THEN** 3 usage events are emitted, each keyed to the tenant with that item's billing dims
-
-#### Scenario: Authorization is evaluated per item
-
-- **WHEN** trusted mode is active and a batch's items invoke capabilities gated by roles/entitlements
-- **THEN** the capability/quota authorization is evaluated for every item (not once for the batch), so a batch cannot be used to smuggle an operation past a per-request authz gate — the GraphQL-batch-attack failure mode
+- **WHEN** a batch of 3 items executes
+- **THEN** each `results[i].meta` carries that item's execution figures exactly as a single `/execute` response would
 
 ### Requirement: Bounded batch resource consumption
 
@@ -205,16 +200,15 @@ envelope. Both `summary` and `summary_error` SHALL be omitted when `after` is ab
 ### Requirement: Lifecycle invocations pass the per-invocation gates
 
 `before` and `after` SHALL each be treated as full invocations subject to the same per-invocation
-machinery as an item (input/size validation, identity, per-tenant quota debit, capability
-authorization, and — when events are enabled — usage/audit events); a lifecycle phase SHALL NOT be
-a cheaper unit of admission, quota, or billing than an item. I/O in `before`/`after` SHALL be gated
-by the execution profile exactly as it is for an item. Lifecycle phases SHALL NOT count against the
+machinery as an item (input/size validation and admission); a lifecycle phase SHALL NOT be a
+cheaper unit of admission than an item. I/O in `before`/`after` SHALL be gated by the execution
+profile exactly as it is for an item. Lifecycle phases SHALL NOT count against the
 `max_batch_items` cap — that cap governs only the fan-out width.
 
-#### Scenario: Lifecycle phases debit quota
+#### Scenario: Lifecycle phases pass input validation
 
-- **WHEN** a batch runs `before` and `after` in addition to its items
-- **THEN** quota is debited for the `before` and `after` invocations as well as each item, so a batch with lifecycle phases is never cheaper than the equivalent count of single requests
+- **WHEN** a batch's `before` script exceeds the single-execute size limit
+- **THEN** the `before` phase fails with the same input-validation error an oversize item would receive, and (being a barrier) no item runs
 
 #### Scenario: Lifecycle phases do not consume item slots
 
@@ -223,5 +217,5 @@ by the execution profile exactly as it is for an item. Lifecycle phases SHALL NO
 
 #### Scenario: I/O in a lifecycle phase is gated like an item
 
-- **WHEN** a batch's `before` names an egress resource that would be denied to an item (e.g. no egress is available, or the execution profile forbids I/O)
+- **WHEN** a batch's `before` attempts I/O that would be denied to an item (e.g. no egress is available, or the execution profile forbids I/O)
 - **THEN** the I/O is denied exactly as it would be for an item, and (being a `before` failure) it aborts the batch as a barrier

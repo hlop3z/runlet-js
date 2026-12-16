@@ -1,10 +1,9 @@
-//! Batch per-item support: per-item authz/quota gates, item rendering, and the optional `before`/`after` lifecycle phases.
+//! Batch per-item support: the per-item pipeline, item rendering, and the optional `before`/`after` lifecycle phases.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
 use tokio::task;
@@ -16,91 +15,16 @@ use runlet_core::host::Outcome;
 use runlet_core::metrics::Metrics;
 use runlet_core::sandbox;
 
-use crate::authz::authorize_capabilities;
-use crate::identity::TrustedIdentity;
-use crate::quota::QuotaGuard;
-
 use super::{
     AppState, BatchItem, Envelope, ExecuteBlocking, ItemErrorEnvelope, ItemSuccessEnvelope, Meta,
-    RenderedItem, RequestConfig, RespCfg, base_error_meta, emit_denied, emit_executed,
-    engine_error_outcome, execute_blocking, quota_exceeded_envelope, record_capability_latencies,
-    request_error, requested_capabilities, resolve_script,
+    RenderedItem, RespCfg, base_error_meta, execute_blocking, record_capability_latencies,
+    request_error, resolve_script,
 };
 
-/// Per-item member-capability authz (trusted mode, D5). `None` = permitted (or not gated); `Some`
-/// carries the `ENTITLEMENT_REQUIRED` envelope. Emits the denied audit on rejection.
-pub(crate) async fn batch_item_authz(
+/// Renders one item's execution outcome (mirrors [`build_response`]): records per-item metrics,
+/// then serializes the `{data, error, meta, id?}` envelope.
+pub(crate) fn render_executed_item(
     state: &AppState,
-    identity: Option<&TrustedIdentity>,
-    config: &RequestConfig,
-    trace_id: &str,
-) -> Option<ErrorEnvelope> {
-    let (Some(trusted), Some(id)) = (state.trusted.as_ref(), identity) else {
-        return None;
-    };
-    let requested = requested_capabilities(config);
-    match authorize_capabilities(&trusted.capability_entitlements, &requested, id) {
-        Ok(()) => None,
-        Err(denied) => {
-            emit_denied(
-                state,
-                identity,
-                trace_id,
-                "ENTITLEMENT_REQUIRED",
-                Some(json!({ "capability": denied.capability, "required": denied.required })),
-            )
-            .await;
-            let message = format!(
-                "capability `{}` requires entitlement `{}`",
-                denied.capability, denied.required
-            );
-            Some(request_error("ENTITLEMENT_REQUIRED", message))
-        }
-    }
-}
-
-/// Per-item quota debit (trusted mode). Returns the in-flight guard (held across the item's
-/// execution) or the `QUOTA_EXCEEDED` envelope. Emits the denied audit on rejection. This is what
-/// makes a batch cost N quota units, not 1 (D5).
-pub(crate) async fn batch_item_quota(
-    state: &AppState,
-    identity: Option<&TrustedIdentity>,
-    trace_id: &str,
-) -> Result<Option<QuotaGuard>, Box<ErrorEnvelope>> {
-    let (Some(trusted), Some(id)) = (state.trusted.as_ref(), identity) else {
-        return Ok(None);
-    };
-    let Some(quota) = trusted.quota.as_ref() else {
-        return Ok(None);
-    };
-    let Some(tenant) = id.tenant.as_deref() else {
-        return Ok(None);
-    };
-    match quota.admit(tenant, id.plan.as_deref()) {
-        Ok(guard) => Ok(Some(guard)),
-        Err(exceeded) => {
-            emit_denied(
-                state,
-                identity,
-                trace_id,
-                "QUOTA_EXCEEDED",
-                Some(json!({
-                    "plan": exceeded.plan,
-                    "limit": exceeded.limit,
-                    "usage": exceeded.usage,
-                })),
-            )
-            .await;
-            Err(Box::new(quota_exceeded_envelope(&exceeded)))
-        }
-    }
-}
-
-/// Renders one item's execution outcome (mirrors [`build_response`]): emits the per-item usage/audit
-/// events + records per-item metrics, then serializes the `{data, error, meta, id?}` envelope.
-pub(crate) async fn render_executed_item(
-    state: &AppState,
-    identity: Option<&TrustedIdentity>,
     result: Result<Result<Outcome, EngineError>, task::JoinError>,
     base_meta: Meta,
     id: Option<&str>,
@@ -113,28 +37,21 @@ pub(crate) async fn render_executed_item(
             let meta = base_meta.with_metrics(exec.metrics);
             match exec.result {
                 ExecOutcome::Success(js_json) => {
-                    emit_executed(state, identity, &meta, "success").await;
                     metrics.record_success();
                     render_success_item(&js_json, &meta, id, state.resp_cfg())
                 }
                 ExecOutcome::Error(engine_err) => {
-                    let outcome = engine_error_outcome(&engine_err);
-                    emit_executed(state, identity, &meta, outcome).await;
                     metrics.record_engine_error(&engine_err);
                     render_engine_error_item(engine_err, &meta, id, state.resp_cfg())
                 }
             }
         }
         Ok(Err(engine_err)) => {
-            let outcome = engine_error_outcome(&engine_err);
-            emit_executed(state, identity, &base_meta, outcome).await;
             metrics.record_engine_error(&engine_err);
             render_engine_error_item(engine_err, &base_meta, id, state.resp_cfg())
         }
         Err(join_err) => {
             let engine_err = EngineError::Internal(format!("task panicked: {join_err}"));
-            let outcome = engine_error_outcome(&engine_err);
-            emit_executed(state, identity, &base_meta, outcome).await;
             metrics.record_engine_error(&engine_err);
             render_engine_error_item(engine_err, &base_meta, id, state.resp_cfg())
         }
@@ -262,8 +179,6 @@ pub(crate) struct BatchItemCtx<'a> {
     pub(crate) state: &'a AppState,
     /// This batch's fair-share concurrency gate.
     pub(crate) gate: Arc<Semaphore>,
-    /// The request's trusted identity (shared across items), if any.
-    pub(crate) identity: Option<&'a TrustedIdentity>,
     /// The request's fairness/cache key (shared across items).
     pub(crate) partition: Option<&'a str>,
     /// The batch correlation id (every item's `meta.trace_id`).
@@ -277,18 +192,12 @@ pub(crate) struct BatchItemCtx<'a> {
 }
 
 /// Runs one batch item through the same per-request machinery as `/execute`, rendering a per-item
-/// envelope instead of an HTTP status: resolve script → validate size → per-item authz (D5) →
-/// per-item quota debit (D5) → open session → admit (queue) → execute → render. Every security gate
-/// is the exact function `/execute` uses, evaluated per item — never once for the batch.
-#[expect(
-    clippy::too_many_lines,
-    reason = "linear per-item pipeline mirroring run_execute: resolve → validate → authz → quota → session → admit → execute → render"
-)]
+/// envelope instead of an HTTP status: resolve script → validate size → admit (queue) → execute →
+/// render. Every gate is the exact function `/execute` uses, evaluated per item.
 pub(crate) async fn run_batch_item(ctx: BatchItemCtx<'_>) -> RenderedItem {
     let BatchItemCtx {
         state,
         gate,
-        identity,
         partition,
         trace_id,
         item,
@@ -309,7 +218,6 @@ pub(crate) async fn run_batch_item(ctx: BatchItemCtx<'_>) -> RenderedItem {
         Ok(source) => source,
         Err(boxed) => {
             let (_status, envelope) = *boxed;
-            emit_denied(state, identity, trace_id, "SCRIPT_NOT_FOUND", None).await;
             let meta = base_error_meta(trace_id, 0, context_bytes, key.as_deref(), partition);
             return render_error_item(&envelope, &meta, id_ref);
         }
@@ -323,7 +231,6 @@ pub(crate) async fn run_batch_item(ctx: BatchItemCtx<'_>) -> RenderedItem {
         state.engine_cfg.max_script_size,
         state.engine_cfg.max_context_size,
     ) {
-        emit_denied(state, identity, trace_id, "INPUT_TOO_LARGE", None).await;
         let meta = base_error_meta(
             trace_id,
             script_bytes,
@@ -340,7 +247,6 @@ pub(crate) async fn run_batch_item(ctx: BatchItemCtx<'_>) -> RenderedItem {
     // is a per-item caller error. No shared context ⇒ the item's context passes through verbatim.
     let context_json = if let Some(shared_json) = shared.as_deref() {
         let Some(merged) = context_with_reserved(&context, &[("shared", shared_json)]) else {
-            emit_denied(state, identity, trace_id, "INVALID_CONTEXT", None).await;
             let meta = base_error_meta(
                 trace_id,
                 script_bytes,
@@ -360,34 +266,6 @@ pub(crate) async fn run_batch_item(ctx: BatchItemCtx<'_>) -> RenderedItem {
         context.get().to_owned()
     };
 
-    // Per-item member-capability authz (trusted mode, D5) — evaluated for EVERY item, never once for
-    // the batch (the GraphQL-batch-attack guard).
-    if let Some(envelope) = batch_item_authz(state, identity, &config, trace_id).await {
-        let meta = base_error_meta(
-            trace_id,
-            script_bytes,
-            context_bytes,
-            key.as_deref(),
-            partition,
-        );
-        return render_error_item(&envelope, &meta, id_ref);
-    }
-
-    // Per-item quota debit (trusted mode) — held across this item's execution (D5: counts N, not 1).
-    let _item_quota = match batch_item_quota(state, identity, trace_id).await {
-        Ok(guard) => guard,
-        Err(envelope) => {
-            let meta = base_error_meta(
-                trace_id,
-                script_bytes,
-                context_bytes,
-                key.as_deref(),
-                partition,
-            );
-            return render_error_item(&envelope, &meta, id_ref);
-        }
-    };
-
     // Admit: acquire this batch's fair-share slot (queues past the ceiling) then a global bulkhead
     // permit (queues; protects blocking threads). Both held across execution.
     let _slot = gate.acquire_owned().await.ok();
@@ -400,7 +278,7 @@ pub(crate) async fn run_batch_item(ctx: BatchItemCtx<'_>) -> RenderedItem {
         context_json,
         config,
         cache_ns: partition.map(str::to_owned),
-        // Batch items neither mirror nor stream logs (out of scope for §3); use the host's floor.
+        // Batch items do not surface logs; use the host's configured floor.
         log_floor: None,
         default_currency: state.default_currency.clone(),
     })
@@ -415,5 +293,5 @@ pub(crate) async fn run_batch_item(ctx: BatchItemCtx<'_>) -> RenderedItem {
     )
     .with_key(key)
     .with_partition(partition.map(str::to_owned));
-    render_executed_item(state, identity, result, base_meta, id_ref).await
+    render_executed_item(state, result, base_meta, id_ref)
 }
