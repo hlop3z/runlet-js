@@ -31,6 +31,9 @@ the `REMOVED_SECTIONS` boot guard), and anything under `openspec/changes/archive
 | `CLAUDE.md` request-lifecycle section, `docs/security-hardening.md:94` | Named `handler.rs`, `engine.rs`, `runlet/src/config.rs` (now folders) and an `AppState` breaker | Folder paths (`handler/`, `engine/`, `config/guards.rs`, `engine/inject.rs`); breaker dropped (second audit) | `chore/leftover-cleanup-2` |
 | `docs/design/injectable-modules.md:4`, `CONSUMER_NOTES.md:23-24, 217` | Links to deleted `pooled-capabilities.md` and nonexistent `./docs-sys/`; `db.rs` described as current | Link to `composable-core.md`; `db.rs` note marked past; `docs-sys` dropped (second audit) | `chore/leftover-cleanup-2` |
 | `crates/runlet-core/src/egress.rs:40`, `openspec/specs/execution/spec.md:283` | `DB_TIMEOUT` example; "driver-backed capability" and "`http`/`auth`" | `KV_TIMEOUT`; "composed capability", "`http`" (second audit) | `chore/leftover-cleanup-2` |
+| `max_ops` docs (`config.rs:64, 121`, `README.md:571`) | "HTTP/DB operations (default 50)", "instruction count", "HTTP + DB" | Default `1500`; caps `http` calls, `$std.io.call` calls and `emit` effects, each counted separately (third local-agent audit) | `chore/leftover-cleanup-3` |
+| `README.md:583`, `docs/99-errors.md:99, 104` | "quota" as a 503 cause; `Retry-After` from a circuit-breaker cool-down | Quota dropped; `Retry-After` is the configured `retry_after_seconds` (third audit) | `chore/leftover-cleanup-3` |
+| `README.md:611`, `docs/security-hardening.md:13` | "Stop databases"; "no authN … relies entirely on a gateway" | "Stop the test backend (httpbin)"; describes the `access_token` bearer + exposed-bind refusal (third audit) | `chore/leftover-cleanup-3` |
 
 ## Open
 

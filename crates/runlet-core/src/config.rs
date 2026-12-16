@@ -61,8 +61,8 @@ pub struct EngineConfig {
     /// (the parse ceiling) at load; exceeding it is a startup error.
     #[serde(deserialize_with = "deserialize_byte_size")]
     pub max_context_size: usize,
-    /// Maximum HTTP/DB operations per execution (default 50). Also caps the number of `emit`
-    /// effects per execution.
+    /// Per-execution operation cap (default 1500), counted separately for `http` calls,
+    /// `$std.io.call` capability calls, and `emit` effects.
     pub max_ops: usize,
     /// Maximum character length of an `emit(kind, value)` `kind` tag (default 64). A longer tag
     /// is rejected deterministically and records no effect — a plain count mirroring `max_ops`,
@@ -118,7 +118,7 @@ pub struct EngineConfig {
 /// and each group of settings maps to a specific safety boundary:
 ///
 /// # CPU safety
-/// - `max_ops`: limits total instruction execution count per script
+/// - `max_ops`: caps `http` calls, `$std.io.call` calls and `emit` effects per execution
 /// - `timeout_ms`: limits wall-clock execution time
 ///
 /// Together, these prevent runaway computation and infinite loops.

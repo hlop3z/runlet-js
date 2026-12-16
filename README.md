@@ -568,7 +568,7 @@ Optional `config.json` in the working directory. All fields have defaults:
 | `pool_size`                    | `0` (auto)    | QuickJS runtime pool size (0 = CPU cores)                                                                                                                                                                                                                                                                                       |
 | `max_script_size`              | `"1mb"`       | Max script source size                                                                                                                                                                                                                                                                                                          |
 | `max_context_size`             | `0` (auto)    | Max context JSON size. `0` auto-derives `memory_limit / 8`; explicit values are capped at `memory_limit / 4` (boot fails if exceeded).                                                                                                                                                                                          |
-| `max_ops`                      | `1500`        | Max HTTP + DB operations per execution                                                                                                                                                                                                                                                                                          |
+| `max_ops`                      | `1500`        | Max `http` calls, `$std.io.call` calls and `emit` effects per execution (each counted separately)                                                                                                                                                                                                                               |
 | `max_output_size`              | `0` (off)     | Max bytes of JSON the handler may return (`0` = bounded only by `memory_limit`). Over the cap fails `422 OUTPUT_TOO_LARGE`. Set in untrusted-script deployments.                                                                                                                                                                |
 | `max_concurrent_executions`    | `0` (auto)    | Bulkhead: max in-flight executions. `0` auto-derives `pool_size × 16`. Excess load fast-fails `OVERLOADED` (`503` + `Retry-After`, never `429`). Tune to your downstream connection budget.                                                                                                                                   |
 | `max_concurrent_per_partition` | `0` (off)     | Per-partition fairness (per-pod backstop): max concurrent executions per `X-Partition-Key` (or `partition` field). `0` = off. A key over its share fast-fails `PARTITION_OVERLOADED` (`503`, never `429`) even when global capacity remains, so one noisy key can't monopolize a pod. Not a global guarantee — the gateway owns global fairness. |
@@ -580,7 +580,7 @@ Optional `config.json` in the working directory. All fields have defaults:
 | `assert_network_isolation`     | `false`       | Operator assertion that the bind is reachable only through the gateway. Required to run an SSRF relaxation (`debug`, `engine.allow_wildcard_hosts`) on a non-loopback bind. |
 | `allow_unauthenticated`        | `false`       | Explicit opt-out: allow a non-loopback bind with no `access_token` (auth terminated upstream). Without it, an exposed tokenless bind **refuses to start** (fail-closed).                                                                                                                                                        |
 | `timeout_retryable`            | `true`        | Whether a wall-clock `TIMEOUT` is classified retryable (`true ⇒ 503` retry, `false ⇒ 422` park). The box can't tell a slow dependency from a slow algorithm — flip it `false` for compute-heavy deterministic workloads. Governs **only** `TIMEOUT`; `MEMORY_LIMIT`/op-cap stay non-retryable (`422`) regardless.                |
-| `retry_after_seconds`          | `1`           | Seconds advertised in the `Retry-After` header on a retryable `503`/`500` (capacity, quota, dependency outage, retryable timeout). The status says "retry", this bounds the backoff.                                                                                                                                            |
+| `retry_after_seconds`          | `1`           | Seconds advertised in the `Retry-After` header on a retryable `503`/`500` (capacity, dependency outage, retryable timeout). The status says "retry", this bounds the backoff.                                                                                                                                                   |
 
 Size fields accept `"8mb"`, `"256kb"`, `"1gb"`, or plain numbers in bytes.
 
@@ -608,7 +608,7 @@ docker compose up -d
 # Run the test suite (starts the server itself if one isn't running)
 python tests/test_simple.py
 
-# Stop databases
+# Stop the test backend (httpbin)
 docker compose down
 ```
 

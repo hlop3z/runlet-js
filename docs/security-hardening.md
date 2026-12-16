@@ -10,7 +10,8 @@ the **attack** it closes, and the **control**. Status is tracked here as work la
 ## Trust boundaries (the model)
 
 1. **Network → `/execute`** — caller is fully trusted (supplies JS *and* credentials *and*
-   `allowed_hosts`). Today: **no authN in jsbox**; relies entirely on a gateway/NetworkPolicy.
+   `allowed_hosts`). Today: `/execute` requires the `access_token` bearer (the box refuses a
+   non-loopback bind without one); identity, authz and quota belong to the gateway + NetworkPolicy.
 2. **Script → host process** — QuickJS sandbox (mem/stack/timeout/op caps; `eval`/`Proxy`
    removed). Design is trending toward *untrusted, customer-authored* scripts.
 3. **Script-chosen target → outside world** — `http` is SSRF-guarded (script picks URL).
