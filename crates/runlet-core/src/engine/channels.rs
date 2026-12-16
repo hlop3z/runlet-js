@@ -12,7 +12,7 @@ use std::time::Instant;
 use rquickjs::{Ctx, Function, Value as JsValue};
 use serde_json::value::RawValue;
 
-use crate::capability::{CapabilityRegistry, MuxCall, resource_not_found_json};
+use crate::capability::{CapabilityRegistry, MuxCall};
 use crate::errors::{self, ErrorOwner};
 
 use super::types::{Effect, ExecParams, LogEntry, LogLevel};
@@ -353,7 +353,7 @@ fn inject_mux(
             // Enable gate (D3): only a name enabled for this invocation may be addressed; any
             // other name is rejected before any backend, metering, or op-budget spend.
             if !allowed.iter().any(|listed| listed == &name) {
-                return resource_not_found_json(&name);
+                return registry.not_found_json(&name);
             }
             if used.load(Ordering::Relaxed) >= max_ops {
                 let message = format!("too many operations: limit is {max_ops} per execution");

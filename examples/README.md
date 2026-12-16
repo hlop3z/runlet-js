@@ -1,6 +1,6 @@
 # Examples
 
-The box ships **two built-in capabilities** (`http`, `s3`). For anything else there are two
+The box ships **one built-in capability** (`http`). For anything else there are two
 paths, and neither needs a broker or a second repo:
 
 1. **`http` to a local service.** Run your service (any language) next to the box, allowlist it

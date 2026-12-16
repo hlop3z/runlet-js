@@ -16,6 +16,8 @@
 //! Deliberately free of any HTTP/axum dependency: status-code policy belongs with the
 //! handler, not the vocabulary.
 
+use std::sync::Arc;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -86,7 +88,7 @@ pub struct DynamicFault<'a> {
     pub retryable: bool,
     /// Responsible owner (serialized lowercase: `caller`/`developer`/`operator`).
     pub owner: ErrorOwner,
-    /// Originating capability source tag (lowercase: `db`/`mongo`/…).
+    /// Originating source tag: a fixed tag (`engine`, `io`, …) or a registered capability name.
     pub source: &'a str,
     /// Structured, safe machine context (e.g. `{sqlstate}`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -98,8 +100,8 @@ const FALLBACK_DYNAMIC_FAULT_JSON: &str = r#"{"error":"internal error","code":"I
 
 /// Builds the `__runlet` tag JSON for a [`crate::egress::Egress`] port failure.
 ///
-/// An egress backend's `source`/`code`/`owner` are supplied dynamically
-/// rather than from a static per-capability [`Fault`]. Produces the
+/// The `code`/`owner` are supplied dynamically rather than from a static per-capability
+/// [`Fault`]; the `source` is stamped by the caller (the mux uses the registered name). Produces the
 /// `{ error, code, retryable, owner, source, details? }` shape the engine classifies.
 #[must_use]
 pub fn dynamic_fault_json(fault: &DynamicFault<'_>) -> String {
@@ -122,8 +124,11 @@ pub enum ErrorCategory {
 
 /// Where an error originated — the `source` field of both the FFI transport and the
 /// response envelope.
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
+///
+/// The fixed sources name the box's own layers; every composed capability is
+/// [`Capability`](Self::Capability), carrying the name it is registered under (stamped by the
+/// capability mux, never chosen by a backend or a script).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorSource {
     /// Request validation, before the engine.
     Request,
@@ -131,39 +136,52 @@ pub enum ErrorSource {
     Engine,
     /// The user's `handler` function.
     Handler,
-    /// The `db` capability.
-    Db,
-    /// The `mongo` capability.
-    Mongo,
-    /// The `mail` capability.
-    Mail,
-    /// The `api` (HTTP) capability.
+    /// The built-in `http` capability (wire tag `api`).
     Api,
-    /// The `redis` capability.
-    Redis,
-    /// The `amq` (`RabbitMQ`) capability.
-    Amq,
-    /// The `auth` (OIDC/IAM) capability.
-    Auth,
+    /// The `$std.io` channel itself — a call naming no registered capability.
+    Io,
+    /// A composed capability, by its registered name.
+    Capability(Arc<str>),
 }
 
+/// Wire tag of [`ErrorSource::Io`] — also the `source` the mux stamps on a fault for an
+/// unregistered name, so a script-chosen string never becomes a `source`.
+pub(crate) const IO_SOURCE: &str = "io";
+
+/// The fixed source tags. A capability may not be registered under one of these names.
+pub(crate) const FIXED_SOURCES: [&str; 5] = ["request", "engine", "handler", "api", IO_SOURCE];
+
 impl ErrorSource {
-    /// Parses a lowercase tag string back into a source (engine reads the `__runlet`
-    /// tag). `None` for an unknown value → the throw is treated as a script error.
-    pub(crate) fn parse(value: &str) -> Option<Self> {
+    /// The wire tag (lowercase fixed tag, or the capability's registered name).
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Request => "request",
+            Self::Engine => "engine",
+            Self::Handler => "handler",
+            Self::Api => "api",
+            Self::Io => IO_SOURCE,
+            Self::Capability(name) => name,
+        }
+    }
+
+    /// Parses a fixed source tag. `None` for anything else (including capability names, which
+    /// only the registry can vouch for).
+    pub(crate) fn fixed(value: &str) -> Option<Self> {
         match value {
             "request" => Some(Self::Request),
             "engine" => Some(Self::Engine),
             "handler" => Some(Self::Handler),
-            "db" => Some(Self::Db),
-            "mongo" => Some(Self::Mongo),
-            "mail" => Some(Self::Mail),
             "api" => Some(Self::Api),
-            "redis" => Some(Self::Redis),
-            "amq" => Some(Self::Amq),
-            "auth" => Some(Self::Auth),
+            IO_SOURCE => Some(Self::Io),
             _ => None,
         }
+    }
+}
+
+impl Serialize for ErrorSource {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -328,5 +346,31 @@ impl ErrorEnvelope {
     #[must_use]
     pub fn code(&self) -> &str {
         &self.code
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `source` serializes as a plain string: the fixed tag, or the capability's registered name.
+    #[test]
+    fn source_serializes_as_tag_or_name() {
+        let tag = |source: ErrorSource| {
+            serde_json::to_value(source).unwrap_or_else(|_err| unreachable!())
+        };
+        assert_eq!(tag(ErrorSource::Api), "api");
+        assert_eq!(tag(ErrorSource::Io), "io");
+        assert_eq!(tag(ErrorSource::Capability(Arc::from("kv"))), "kv");
+    }
+
+    /// Every fixed tag round-trips through [`ErrorSource::fixed`]; a capability name does not.
+    #[test]
+    fn fixed_tags_round_trip() {
+        for tag in FIXED_SOURCES {
+            let parsed = ErrorSource::fixed(tag).unwrap_or_else(|| unreachable!("{tag}"));
+            assert_eq!(parsed.as_str(), tag);
+        }
+        assert!(ErrorSource::fixed("db").is_none());
     }
 }

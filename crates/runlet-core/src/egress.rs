@@ -33,16 +33,14 @@ pub trait Egress: Send + Sync {
 
 /// A failed [`Egress::call`], carrying the fields of the `__runlet` error tag.
 ///
-/// `source` should be a known capability tag (`"db"`, `"mongo"`, …) so the engine classifies
-/// the throw as a capability error; an unrecognized source degrades to a script error.
+/// The error's `source` is not the backend's to choose: the capability mux stamps the name the
+/// capability is registered under, so every backend failure classifies as that capability's error.
 #[derive(Debug, Clone)]
 pub struct EgressError {
     /// Stable machine code (e.g. `"DB_TIMEOUT"`).
     pub code: String,
     /// Human-safe cause (surfaced gated, in `debug.raw`).
     pub message: String,
-    /// Originating capability/source tag (`"db"`, `"mail"`, …).
-    pub source: String,
     /// Structured, ungated machine context (e.g. `{"sqlstate":"40001"}`). Boxed to keep the
     /// error small (`clippy::result_large_err`) since it rides in a `Result` across the trait.
     pub details: Option<Box<Value>>,
@@ -53,19 +51,17 @@ pub struct EgressError {
 }
 
 impl EgressError {
-    /// Builds an error from a source/code/message, defaulting `retryable` to `false`, `owner`
+    /// Builds an error from a code/message, defaulting `retryable` to `false`, `owner`
     /// to [`ErrorOwner::Operator`], and `details` to none.
     #[must_use]
-    pub fn new<S, C, M>(source: S, code: C, message: M) -> Self
+    pub fn new<C, M>(code: C, message: M) -> Self
     where
-        S: Into<String>,
         C: Into<String>,
         M: Into<String>,
     {
         Self {
             code: code.into(),
             message: message.into(),
-            source: source.into(),
             details: None,
             retryable: false,
             owner: ErrorOwner::Operator,
@@ -86,15 +82,16 @@ impl EgressError {
         self
     }
 
-    /// Renders this error as the `__runlet` tagged-error JSON the JS wrapper throws.
+    /// Renders this error as the `__runlet` tagged-error JSON the JS wrapper throws, stamped
+    /// with `source` (the registered capability name — supplied by the mux).
     #[must_use]
-    pub fn to_tag_json(&self) -> String {
+    pub(crate) fn to_tag_json(&self, source: &str) -> String {
         errors::dynamic_fault_json(&DynamicFault {
             error: &self.message,
             code: &self.code,
             retryable: self.retryable,
             owner: self.owner,
-            source: &self.source,
+            source,
             details: self.details.as_deref(),
         })
     }

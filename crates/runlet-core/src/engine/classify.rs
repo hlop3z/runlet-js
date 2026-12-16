@@ -9,7 +9,6 @@
 use std::fmt::Display;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use rquickjs::module::{Declared, Evaluated};
 use rquickjs::{Ctx, Function, Module, Object, Value as JsValue, WriteOptions};
@@ -17,6 +16,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::bytecode;
+use crate::capability::CapabilityRegistry;
 use crate::errors::{ErrorCategory, ErrorDebug, ErrorEnvelope, ErrorOwner, ErrorSource};
 use crate::modules;
 
@@ -47,7 +47,7 @@ pub(super) struct CapabilityTag {
     /// Retry hint.
     #[serde(default)]
     pub(super) retryable: bool,
-    /// Originating capability (lowercase, parsed via [`ErrorSource::parse`]).
+    /// Originating source tag (a fixed tag or a registered capability name; resolved by [`read_capability_tag`]).
     pub(super) source: String,
     /// Responsible owner (lowercase, parsed via [`ErrorOwner::parse`]).
     #[serde(default)]
@@ -270,16 +270,15 @@ fn module_handler<'js>(module: &Module<'js, Evaluated>) -> Option<Function<'js>>
 pub(super) fn invoke_handler<'js>(
     qctx: &Ctx<'js>,
     handler: &Function<'js>,
-    context_json: &str,
+    params: &ExecParams<'_>,
     timed_out: &AtomicBool,
-    timeout: Duration,
 ) -> Result<ExecOutcome, EngineError> {
     // The context is already syntactically valid JSON (validated as `RawValue` at the
     // HTTP layer), so the only realistic `json_parse` failure is the object graph
     // exceeding the sandbox memory limit. Surface it as a clean `MemoryLimit` (422)
     // rather than an `Internal` (500) server fault. The config invariant
     // (`max_context_size <= memory_limit / 4`) keeps this path unreachable in practice.
-    let parsed_ctx: JsValue<'_> = match qctx.json_parse(context_json) {
+    let parsed_ctx: JsValue<'_> = match qctx.json_parse(params.context_json) {
         Ok(value) => value,
         Err(_parse_err) => {
             drop(qctx.catch()); // consume the pending exception before returning
@@ -292,7 +291,7 @@ pub(super) fn invoke_handler<'js>(
             let json = extract_json_string(qctx, value).map_err(EngineError::internal)?;
             Ok(ExecOutcome::Success(json))
         }
-        Err(_call_err) => Ok(ExecOutcome::Error(classify_throw(qctx, timed_out, timeout))),
+        Err(_call_err) => Ok(ExecOutcome::Error(classify_throw(qctx, params, timed_out))),
     }
 }
 
@@ -310,10 +309,10 @@ fn classify_eval_error(qctx: &Ctx<'_>) -> EngineError {
 /// without parsing message text. Out-of-memory is handled earlier, at context parse
 /// (see [`call_handler`]) — a handler that over-allocates instead surfaces as a script
 /// error, which correctly attributes it to the developer's code.
-fn classify_throw(qctx: &Ctx<'_>, timed_out: &AtomicBool, timeout: Duration) -> EngineError {
+fn classify_throw(qctx: &Ctx<'_>, params: &ExecParams<'_>, timed_out: &AtomicBool) -> EngineError {
     if timed_out.load(Ordering::Relaxed) {
         return EngineError::Timeout {
-            limit_ms: timeout.as_millis(),
+            limit_ms: params.timeout.as_millis(),
         };
     }
 
@@ -327,7 +326,7 @@ fn classify_throw(qctx: &Ctx<'_>, timed_out: &AtomicBool, timeout: Duration) -> 
 
     let stack = read_str_prop(obj, "stack");
 
-    if let Some(cap) = read_capability_tag(qctx, obj, stack.clone()) {
+    if let Some(cap) = read_capability_tag(qctx, obj, params.registry, stack.clone()) {
         return EngineError::Capability(Box::new(cap));
     }
     let message = read_str_prop(obj, "message").unwrap_or_default();
@@ -338,10 +337,12 @@ fn classify_throw(qctx: &Ctx<'_>, timed_out: &AtomicBool, timeout: Duration) -> 
 ///
 /// Stringifies the tag object once and deserializes it (cleaner than field-by-field,
 /// and `details` comes back as a `serde_json::Value` for free). Returns `None` if the
-/// tag is absent or names no known source → the throw is treated as a script error.
+/// tag is absent or its source is neither a fixed tag nor a registered capability name → the
+/// throw is treated as a script error.
 fn read_capability_tag<'js>(
     qctx: &Ctx<'js>,
     obj: &Object<'js>,
+    registry: Option<&CapabilityRegistry>,
     stack: Option<String>,
 ) -> Option<CapabilityErr> {
     let tag_val = obj.get::<_, JsValue<'js>>("__runlet").ok()?;
@@ -352,7 +353,8 @@ fn read_capability_tag<'js>(
     let json = stringified.to_string().ok()?;
     let tag: CapabilityTag = serde_json::from_str(&json).ok()?;
 
-    let source = ErrorSource::parse(&tag.source)?;
+    let source =
+        ErrorSource::fixed(&tag.source).or_else(|| registry?.registered_source(&tag.source))?;
     let owner = tag
         .owner
         .as_deref()
@@ -447,19 +449,17 @@ fn attach_debug(
     }
 }
 
-/// A generic, secret-free message per capability — keeps raw driver text (which can
-/// contain credentials / PII) out of the always-present `message`.
-const fn capability_message(source: ErrorSource) -> &'static str {
+/// A generic, secret-free message — keeps raw backend text (which can contain credentials /
+/// PII) out of the always-present `message`. Composed capabilities share one text; `code` and
+/// `details` carry the specifics.
+const fn capability_message(source: &ErrorSource) -> &'static str {
     match source {
-        ErrorSource::Db | ErrorSource::Mongo => "database request failed",
-        ErrorSource::Mail => "mail delivery failed",
         ErrorSource::Api => "upstream request failed",
-        ErrorSource::Redis => "redis request failed",
-        ErrorSource::Amq => "message broker request failed",
-        ErrorSource::Auth => "identity request failed",
-        ErrorSource::Request | ErrorSource::Engine | ErrorSource::Handler => {
-            "capability request failed"
-        }
+        ErrorSource::Request
+        | ErrorSource::Engine
+        | ErrorSource::Handler
+        | ErrorSource::Io
+        | ErrorSource::Capability(_) => "capability request failed",
     }
 }
 
@@ -544,6 +544,7 @@ impl CapabilityErr {
     /// Assembles a `capability`-category envelope: generic message, structured details,
     /// raw cause + stack in gated debug.
     fn into_envelope(self, error_debug: bool) -> ErrorEnvelope {
+        let message = capability_message(&self.source).to_owned();
         let envelope = ErrorEnvelope::new(
             ErrorCategory::Capability,
             self.source,
@@ -551,7 +552,7 @@ impl CapabilityErr {
             self.retryable,
             self.owner,
         )
-        .with_message(capability_message(self.source).to_owned())
+        .with_message(message)
         .with_details(self.details);
         attach_debug(envelope, self.stack, self.raw, error_debug)
     }

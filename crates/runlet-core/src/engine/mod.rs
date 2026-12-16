@@ -120,13 +120,7 @@ pub(crate) fn run(params: &ExecParams<'_>) -> Result<ExecResult, EngineError> {
         // D3 step 7 — deep-freeze `$std` and lock the projected globals, strictly after the prune
         // and before `handler` runs, so the surface is tamper-proof for the invocation.
         freeze_std(&qctx, params.surface).map_err(EngineError::internal)?;
-        invoke_handler(
-            &qctx,
-            &handler,
-            params.context_json,
-            &timed_out,
-            params.timeout,
-        )
+        invoke_handler(&qctx, &handler, params, &timed_out)
     });
 
     // Cleanup: clear interrupt handler so pooled runtime is clean.
