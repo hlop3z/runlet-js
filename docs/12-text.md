@@ -104,7 +104,7 @@ $std.text("a very long description").truncate(10).value; // "a very lo…"
 
 > 🔐 **`mask`/`redact` is for *showing* things safely — it is not encryption.** The hidden
 > characters are simply gone from the result; there's no way to get them back. To hash or sign a
-> value (something reversible/verifiable), reach for [`$std.crypto`](09-sys.md) instead.
+> value (something reversible/verifiable), reach for [`$std.crypto`](09-std.md) instead.
 
 ## Good to know
 

@@ -201,6 +201,6 @@ The old camelCase names (`isZero`, `isNegative`, `toNumber`) have been **removed
 snake_case forms (`is_zero`, `is_negative`, `to_number`). They were deprecated aliases for one
 release and are now gone, so the surface has exactly one name per operation.
 
-**Next:** [$std — the built-in toolbox →](09-sys.md)
+**Next:** [$std — the built-in toolbox →](09-std.md)
 
 [← Back to the guide](README.md)

@@ -9,7 +9,7 @@ crypto surface; they are provided by the always-on top-level `$std.datetime` val
 surfaces, `$std.env` (plain operator settings) and `$std.secrets` (operator credentials), are
 populated only when a `config.sys` block is supplied. The defining guarantee is that `$std.secrets`
 values are opaque handles whose plaintext never enters the JS heap. Rationale: `src/sys.rs`,
-`src/js/sys.js`, and `docs/09-sys.md`.
+`src/js/sys.js`, and `docs/09-std.md`.
 
 ## Requirements
 

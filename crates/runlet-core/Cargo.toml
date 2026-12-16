@@ -10,7 +10,7 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
-# ── Always-compiled core (engine, sandbox, $sys, decimal, host) ──
+# ── Always-compiled core (engine, sandbox, $std, decimal, host) ──
 # These pull no network driver, so a deterministic-only consumer can depend on the crate
 # with `default-features = false` and link none of the heavy I/O stacks below. User-composed
 # capabilities bind an in-process `Egress` backend via `CapabilityDef` (see

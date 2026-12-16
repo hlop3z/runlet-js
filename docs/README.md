@@ -26,7 +26,7 @@ Read these in order. Each one is short.
    queue, mail relay, or any service: `http` to a local service, or build your own capability. 🔌
 4. **[`$` — Money & Exact Numbers](05-decimal.md)** — currency-safe money with `$("19.99",
    "USD")` (tax, penny-safe splits) plus `Decimal` for exact non-money math. Always on. 💵
-5. **[`$std` — the built-in toolbox](09-sys.md)** — hashing, signing, and
+5. **[`$std` — the built-in toolbox](09-std.md)** — hashing, signing, and
    use-but-never-see secrets. Always on (no setup) for `crypto`. 🧰
 6. **[`datetime` — dates & times done right](10-datetime.md)** — parse, calendar math,
    period boundaries, and **timezone-correct** answers. Always on. 📅
