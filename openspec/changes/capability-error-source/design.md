@@ -73,6 +73,12 @@ or label on.
 `capability_message`: `Api` → `"upstream request failed"`; `Capability(_)` and `Io` →
 `"capability request failed"`. Raw backend text stays in `debug.raw` (gated), as today.
 
+### D5 — Fixed source tags are reserved capability names
+
+`CapabilityRegistry::build` rejects a def named `request`/`engine`/`handler`/`api`/`io`
+(`RegistryError::ReservedName`), so a capability's errors can never be mistaken for the box's own.
+Found during apply: without it, a def named `engine` would classify as an engine-sourced error.
+
 ## Risks / Trade-offs
 
 - [Wire break for embedders branching on `source == "db"`] → called out as BREAKING in proposal and
@@ -85,8 +91,9 @@ or label on.
 
 ## Migration Plan
 
-Single PR: core enum + mux + classifier + tests + example + docs together. Embedders: replace
-`EgressError::new(source, code, msg)` with `EgressError::new(code, msg)`. Rollback = revert the PR.
+Single PR: core enum + mux + classifier + tests + example + docs together. No compatibility shim
+and no `CONSUMER_NOTES.md` entry: there are no consumers (user decision during apply). Rollback =
+revert the PR.
 
 ## Open Questions
 

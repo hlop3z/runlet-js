@@ -41,3 +41,13 @@ cases: such a name is a source only when a capability is registered under it.
 
 - **WHEN** an `http` call fails at the transport level
 - **THEN** the in-band error payload's `source` is `api`
+
+### Requirement: Fixed source tags are reserved names
+
+The registry SHALL reject, at host construction, a capability registered under a fixed source tag
+(`request`, `engine`, `handler`, `api`, `io`).
+
+#### Scenario: Registering a reserved name fails
+
+- **WHEN** an embedder registers a `CapabilityDef` named `io`
+- **THEN** host construction fails with a reserved-name error before any request is served

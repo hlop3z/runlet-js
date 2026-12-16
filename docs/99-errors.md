@@ -36,9 +36,9 @@ only *reads* that one key, it never rewrites your shape.
   "data": null,
   "error": {
     "type": "capability",
-    "source": "db",
+    "source": "orders_db",
     "code": "DB_CONSTRAINT",
-    "message": "database request failed",
+    "message": "capability request failed",
     "retryable": false,
     "owner": "developer",
     "details": { "sqlstate": "23505" }
@@ -53,7 +53,7 @@ so a **program** can decide what to do:
 | Field       | What it tells you                                                                              |
 | ----------- | ---------------------------------------------------------------------------------------------- |
 | `type`      | the big bucket: `request`, `runtime`, `script`, or `capability` (see below)                    |
-| `source`    | who it came from: `engine`, `handler`, `http`, or a capability your embedder composed |
+| `source`    | who it came from: `request`, `engine`, `handler`, `api` (the built-in `http`), `io` (a call to a name that isn't registered), or the **name** of a capability your embedder composed (here `orders_db`) |
 | `code`      | a stable label you can switch on, like `DB_CONSTRAINT`. Never changes meaning.                 |
 | `message`   | a short, safe sentence for humans. (Secrets/PII never go here.)                                |
 | `retryable` | `true` = trying again might help; `false` = it won't, don't bother                             |

@@ -1,4 +1,4 @@
-use super::{EngineError, ExecOutcome, ExecParams, Profile, run};
+use super::{ExecOutcome, ExecParams, Profile, run};
 use crate::capability::{
     CapabilityDef, CapabilityRegistry, RegistryError, SsrfPolicy, Target, TargetExtractor, Trust,
 };
@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// A stub egress: action `"fail"` returns a retryable `db` error; anything else echoes the
+/// A stub egress: action `"fail"` returns a retryable `BACKEND_DOWN` error; anything else echoes the
 /// payload back wrapped in `{"echoed": …}` (valid JSON, since the wrapper stringified it).
 struct EchoEgress;
 
 impl Egress for EchoEgress {
     fn call(&self, _name: &str, action: &str, payload_json: &str) -> Result<String, EgressError> {
         if action == "fail" {
-            return Err(EgressError::new("db", "DB_TIMEOUT", "backend unreachable").retryable());
+            return Err(EgressError::new("BACKEND_DOWN", "backend unreachable").retryable());
         }
         Ok(format!("{{\"echoed\":{payload_json}}}"))
     }
@@ -151,13 +151,15 @@ fn resource_call_returns_backend_json() {
     );
 }
 
-/// A `EgressError` round-trips through the `__runlet` tag and classifies as a capability
-/// error (not a generic script error), preserving the `db` source.
-#[test]
-fn resource_error_classifies_as_capability() {
+/// Runs `script` against a registry where `orders` and `secret` are registered (both backed by
+/// [`EchoEgress`]) and only `orders` is enabled; returns the uncaught error's serialized envelope.
+fn uncaught_envelope(script: &str) -> serde_json::Value {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
-    let script = "function handler(ctx) { return json($std.io.call('orders', 'fail', {})); }";
-    let reg = one("orders", Arc::new(EchoEgress));
+    let orders = CapabilityDef::new("orders", "", "", Trust::OperatorSupplied)
+        .with_backend(Arc::new(EchoEgress));
+    let secret = CapabilityDef::new("secret", "", "", Trust::OperatorSupplied)
+        .with_backend(Arc::new(EchoEgress));
+    let reg = CapabilityRegistry::build(vec![orders, secret]).unwrap_or_else(|_err| unreachable!());
     let exec = run(&params(
         &runtime,
         script,
@@ -165,9 +167,70 @@ fn resource_error_classifies_as_capability() {
         Reg::new(&reg, &["orders"]),
     ))
     .unwrap_or_else(|_err| unreachable!());
+    let ExecOutcome::Error(err) = exec.outcome else {
+        unreachable!("expected an error outcome");
+    };
+    serde_json::to_value(err.into_envelope(false, false)).unwrap_or_else(|_err| unreachable!())
+}
+
+/// An `EgressError` classifies as a capability error whose `source` is the registered name the
+/// mux routed to (the backend cannot choose it), with the generic message.
+#[test]
+fn resource_error_classifies_as_capability() {
+    let env = uncaught_envelope(
+        "function handler() { return json($std.io.call('orders', 'fail', {})); }",
+    );
+    assert_eq!(env["type"], "capability", "{env}");
+    assert_eq!(env["source"], "orders", "{env}");
+    assert_eq!(env["code"], "BACKEND_DOWN", "{env}");
+    assert_eq!(env["retryable"], true, "{env}");
+    assert_eq!(env["message"], "capability request failed", "{env}");
+}
+
+/// A mux fault (registered but not enabled) classifies as a capability error under that name.
+#[test]
+fn not_enabled_fault_is_capability_error() {
+    let env =
+        uncaught_envelope("function handler() { return json($std.io.call('secret', 'q', {})); }");
+    assert_eq!(env["type"], "capability", "{env}");
+    assert_eq!(env["source"], "secret", "{env}");
+    assert_eq!(env["code"], "RESOURCE_NOT_FOUND", "{env}");
+    assert_eq!(env["owner"], "developer", "{env}");
+}
+
+/// A call naming no registered capability uses the fixed `io` source — the script-chosen
+/// string never becomes a `source`.
+#[test]
+fn unregistered_name_uses_io_source() {
+    let env =
+        uncaught_envelope("function handler() { return json($std.io.call('nope', 'q', {})); }");
+    assert_eq!(env["type"], "capability", "{env}");
+    assert_eq!(env["source"], "io", "{env}");
+    assert_eq!(env["code"], "RESOURCE_NOT_FOUND", "{env}");
+}
+
+/// A hand-thrown tag naming neither a fixed source nor a registered capability is a script error.
+#[test]
+fn unknown_tag_source_is_script_error() {
+    let env = uncaught_envelope(
+        "function handler() { var e = new Error('x'); \
+            e.__runlet = { error: 'x', code: 'X', retryable: false, source: 'db' }; throw e; }",
+    );
+    assert_eq!(env["type"], "script", "{env}");
+    assert_eq!(env["source"], "handler", "{env}");
+}
+
+/// A capability may not be registered under a fixed source tag.
+#[test]
+fn reserved_name_is_rejected() {
+    let def = CapabilityDef::new("io", "", "", Trust::OperatorSupplied)
+        .with_backend(Arc::new(EchoEgress));
     assert!(
-        matches!(exec.outcome, ExecOutcome::Error(EngineError::Capability(_))),
-        "a EgressError must surface as a classified capability error"
+        matches!(
+            CapabilityRegistry::build(vec![def]),
+            Err(RegistryError::ReservedName(_))
+        ),
+        "a fixed source tag must not be registrable as a capability name"
     );
 }
 

@@ -111,13 +111,12 @@ impl Egress for KvBackend {
     /// and the JSON `payload` the wrapper built, do the work and return a JSON string.
     fn call(&self, _name: &str, action: &str, payload_json: &str) -> Result<String, EgressError> {
         let payload: Value = serde_json::from_str(payload_json)
-            .map_err(|err| EgressError::new("kv", "KV_BAD_PAYLOAD", err.to_string()))?;
+            .map_err(|err| EgressError::new("KV_BAD_PAYLOAD", err.to_string()))?;
         match action {
             // These tokens MUST match the ones the JS wrapper passes to io.call.
             "get" => self.handle_get(&payload),
             "set" => self.handle_set(&payload),
             other => Err(EgressError::new(
-                "kv",
                 "KV_BAD_ACTION",
                 format!("unknown kv action: {other}"),
             )),
@@ -128,17 +127,13 @@ impl Egress for KvBackend {
 /// Pulls a required string field out of the payload, or returns a capability error.
 fn require_str<'a>(payload: &'a Value, field: &str) -> Result<&'a str, EgressError> {
     payload.get(field).and_then(Value::as_str).ok_or_else(|| {
-        EgressError::new(
-            "kv",
-            "KV_BAD_PAYLOAD",
-            format!("missing string field `{field}`"),
-        )
+        EgressError::new("KV_BAD_PAYLOAD", format!("missing string field `{field}`"))
     })
 }
 
 /// Serializes a reply value to the JSON string the mux expects.
 fn encode(value: &Value) -> Result<String, EgressError> {
-    serde_json::to_string(value).map_err(|err| EgressError::new("kv", "KV_ENCODE", err.to_string()))
+    serde_json::to_string(value).map_err(|err| EgressError::new("KV_ENCODE", err.to_string()))
 }
 
 /// ── Piece 4: wiring ──

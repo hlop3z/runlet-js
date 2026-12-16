@@ -17,7 +17,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use crate::egress::Egress;
-use crate::errors::{self, DynamicFault, ErrorOwner};
+use crate::errors::{self, DynamicFault, ErrorOwner, ErrorSource};
 use crate::ssrf::block_private_ip;
 
 /// A connection target a [`Trust::ScriptControlled`] call wants to reach, pulled from the
@@ -206,6 +206,9 @@ pub enum RegistryError {
     DuplicateName(String),
     /// A def was registered without a backend.
     MissingBackend(String),
+    /// A def was registered under a fixed error-source tag (`engine`, `io`, …), which would make
+    /// its errors indistinguishable from the box's own.
+    ReservedName(String),
 }
 
 impl fmt::Display for RegistryError {
@@ -220,6 +223,9 @@ impl fmt::Display for RegistryError {
             }
             Self::MissingBackend(name) => {
                 write!(formatter, "capability `{name}` has no backend bound")
+            }
+            Self::ReservedName(name) => {
+                write!(formatter, "capability name `{name}` is reserved")
             }
         }
     }
@@ -255,12 +261,16 @@ impl CapabilityRegistry {
     /// # Errors
     ///
     /// Returns [`RegistryError::DuplicateName`] if two defs share a name, or
-    /// [`RegistryError::MissingBackend`] if a def has no backend bound (D1: the capability set is
+    /// [`RegistryError::MissingBackend`] if a def has no backend bound, or
+    /// [`RegistryError::ReservedName`] if a def uses a fixed error-source tag (D1: the capability set is
     /// validated at host construction, before any request is served).
     pub fn build(defs: Vec<CapabilityDef>) -> Result<Self, RegistryError> {
         let mut routes: HashMap<Box<str>, Route> = HashMap::with_capacity(defs.len());
         for def in &defs {
             let key: Box<str> = Box::from(def.name());
+            if errors::FIXED_SOURCES.contains(&def.name()) {
+                return Err(RegistryError::ReservedName(def.name().to_owned()));
+            }
             if routes.contains_key(&key) {
                 return Err(RegistryError::DuplicateName(def.name().to_owned()));
             }
@@ -294,6 +304,38 @@ impl CapabilityRegistry {
         !self.defs.is_empty()
     }
 
+    /// The registered name `name` as an error source, if a capability is registered under it.
+    pub(crate) fn registered_source(&self, name: &str) -> Option<ErrorSource> {
+        self.defs
+            .iter()
+            .find(|def| def.name() == name)
+            .map(|def| ErrorSource::Capability(Arc::clone(&def.name)))
+    }
+
+    /// The `source` the mux stamps on a fault for a call to `name`: the name itself when a
+    /// capability is registered under it, else the fixed `io` tag (a script-chosen string never
+    /// becomes a `source`).
+    fn source_for<'name>(&self, name: &'name str) -> &'name str {
+        if self.routes.contains_key(name) {
+            name
+        } else {
+            errors::IO_SOURCE
+        }
+    }
+
+    /// Builds a `__runlet` tag for a call naming a capability that is not registered, or not
+    /// enabled for the invocation.
+    pub(crate) fn not_found_json(&self, name: &str) -> String {
+        errors::dynamic_fault_json(&DynamicFault {
+            error: "no capability is registered or enabled under this name",
+            code: "RESOURCE_NOT_FOUND",
+            retryable: false,
+            owner: ErrorOwner::Developer,
+            source: self.source_for(name),
+            details: None,
+        })
+    }
+
     /// Routes one capability call through the mux and returns the FFI JSON — the backend's
     /// success JSON verbatim, or a `__runlet` error tag.
     ///
@@ -308,7 +350,7 @@ impl CapabilityRegistry {
                 "IO_ENFORCEMENT_FAILED",
                 "capability enforcement failed",
                 ErrorOwner::Operator,
-                call.name,
+                self.source_for(call.name),
             )
         })
     }
@@ -323,7 +365,7 @@ impl CapabilityRegistry {
             }
             return call_backend(&route.backend, call);
         }
-        resource_not_found_json(call.name)
+        self.not_found_json(call.name)
     }
 }
 
@@ -345,7 +387,7 @@ impl fmt::Debug for CapabilityRegistry {
 fn call_backend(backend: &Arc<dyn Egress>, call: &MuxCall<'_>) -> String {
     match backend.call(call.name, call.action, call.payload) {
         Ok(json) => json,
-        Err(err) => err.to_tag_json(),
+        Err(err) => err.to_tag_json(call.name),
     }
 }
 
@@ -355,18 +397,6 @@ fn ssrf_block_json(name: &str, message: &str) -> String {
     errors::dynamic_fault_json(&DynamicFault {
         error: message,
         code: "IO_SSRF_BLOCKED",
-        retryable: false,
-        owner: ErrorOwner::Developer,
-        source: name,
-        details: None,
-    })
-}
-
-/// Builds a `__runlet` tag for a call naming a capability that is not registered.
-pub(crate) fn resource_not_found_json(name: &str) -> String {
-    errors::dynamic_fault_json(&DynamicFault {
-        error: "no capability is registered or enabled under this name",
-        code: "RESOURCE_NOT_FOUND",
         retryable: false,
         owner: ErrorOwner::Developer,
         source: name,
