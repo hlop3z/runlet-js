@@ -279,8 +279,8 @@ configured default.
 
 A system-generated `capability` error that reaches the top of a request SHALL project its
 `retryable` onto the HTTP status per the projection requirement, rather than always returning
-`200`. This covers a driver-backed capability that threw and was not caught by the handler, or
-an in-band `http`/`auth` failure surfaced as the request outcome.
+`200`. This covers a composed capability that threw and was not caught by the handler, or
+an in-band `http` failure surfaced as the request outcome.
 This is **BREAKING** relative to the prior contract (capability errors were HTTP 200);
 it ships as a clean break (pre-publish, no external consumers, no opt-in or alias). A
 capability error that the handler catches and converts into its own returned `error` is a

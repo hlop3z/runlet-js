@@ -20,8 +20,8 @@
 > (also closes item #5) so the consumer drives its own bounded drain loop. The `runlet` binary now
 > calls it after axum's graceful-shutdown drain. **Correction to the framing below:** the host holds
 > **no** long-lived driver connections — every I/O capability uses a *fresh per-request connection
-> torn down at request end* (the per-execution-connection model, `docs/design/pooled-capabilities.md`;
-> `db.rs` spawns a connection-driver task that ends when the per-request `Client` drops). So "drivers
+> torn down at request end* (the per-execution-connection model; at the time, `db.rs` spawned a
+> connection-driver task that ended when the per-request `Client` dropped. Both have since been removed). So "drivers
 > live until process exit" does not hold; teardown is just stop-accepting + dispose the runtime pool.
 
 **Was:** `LogicHost` exposes `new`, `run`, `registry`, and `bytecode_cache_stats` only — there is
@@ -215,4 +215,4 @@ resolution moved out of the box. (Superseded by item 9: the broker is gone too.)
 ---
 
 *Maintainer: triage/close items here as they're addressed; this file is a consumer-feedback inbox, not
-a spec. The authoritative design lives in `./docs/design/` and `./docs-sys/`.*
+a spec. The authoritative design lives in `../../docs/design/`.*

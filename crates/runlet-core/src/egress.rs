@@ -37,7 +37,7 @@ pub trait Egress: Send + Sync {
 /// capability is registered under, so every backend failure classifies as that capability's error.
 #[derive(Debug, Clone)]
 pub struct EgressError {
-    /// Stable machine code (e.g. `"DB_TIMEOUT"`).
+    /// Stable machine code (e.g. `"KV_TIMEOUT"`).
     pub code: String,
     /// Human-safe cause (surfaced gated, in `debug.raw`).
     pub message: String,

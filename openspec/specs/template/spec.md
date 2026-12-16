@@ -11,7 +11,7 @@ context with `.render`, tolerates missing merge tags leniently (empty by default
 `.missing` placeholder), and reports its referenced merge tags via `.fields`. It is pure (no I/O, no
 clock, no randomness) and injected identically under every profile. Rationale: `src/template.rs`,
 `src/js/template.js`, `docs/14-template.md`, and the ADR in
-`openspec/changes/std-template-util/design.md`.
+`openspec/changes/archive/2026-07-10-std-template-util/design.md`.
 
 ## Requirements
 

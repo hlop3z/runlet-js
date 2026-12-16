@@ -91,7 +91,7 @@ audited residual gaps were closed (all incremental, no redesign):
   (`224.0.0.0/4`, `ff00::/8`), and reserved/future (`240.0.0.0/4`) now blocked; alt-encoded
   literals (decimal/octal/hex/short-form) pinned by our own regression tests (D4) rather than
   assumed from the `url` crate.
-- **Production boot guard** (`runlet/src/config.rs`): `debug` (private-IP relax) or a wildcard
+- **Production boot guard** (`runlet/src/config/guards.rs`): `debug` (private-IP relax) or a wildcard
   `*` host allowlist on a non-loopback bind refuses to start unless
   `assert_network_isolation` is set (the operator's claim that only the gateway can reach it).
 
