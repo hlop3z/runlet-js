@@ -101,7 +101,7 @@ mod tests {
     use runlet_core::errors::ErrorOwner;
 
     /// Retryable faults are always `5xx` with `Retry-After`: `INTERNAL` → `500`, everything else
-    /// (including capacity/quota) → `503`. Never `429`.
+    /// (including capacity) → `503`. Never `429`.
     #[test]
     fn retryable_routes_to_5xx_with_retry_after() {
         for (owner, code, expected) in [
@@ -109,8 +109,6 @@ mod tests {
             (ErrorOwner::Operator, "SHUTTING_DOWN", 503),
             (ErrorOwner::Operator, "OVERLOADED", 503),
             (ErrorOwner::Caller, "PARTITION_OVERLOADED", 503),
-            (ErrorOwner::Caller, "QUOTA_EXCEEDED", 503),
-            (ErrorOwner::Operator, "DB_DEADLOCK", 503),
             (ErrorOwner::Developer, "TIMEOUT", 503),
         ] {
             let projected = project(true, owner, code);
@@ -134,9 +132,7 @@ mod tests {
         for (owner, code, expected) in [
             (ErrorOwner::Caller, "SCRIPT_TOO_LARGE", 413),
             (ErrorOwner::Caller, "CONTEXT_TOO_LARGE", 413),
-            (ErrorOwner::Operator, "AUTH_REQUEST", 409),
-            (ErrorOwner::Operator, "RESOURCE_KIND_MISMATCH", 409),
-            (ErrorOwner::Operator, "EGRESS_PROTOCOL", 409),
+            (ErrorOwner::Operator, "IO_ENFORCEMENT_FAILED", 409),
             (ErrorOwner::Caller, "SCRIPT_NOT_FOUND", 404),
             (ErrorOwner::Caller, "MALFORMED_REQUEST", 400),
             (ErrorOwner::Caller, "SCRIPT_XOR_KEY", 400),

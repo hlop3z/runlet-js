@@ -24,11 +24,12 @@
 > `db.rs` spawns a connection-driver task that ends when the per-request `Client` drops). So "drivers
 > live until process exit" does not hold; teardown is just stop-accepting + dispose the runtime pool.
 
-**Today:** `LogicHost` exposes `new`, `run`, `registry`, and `bytecode_cache_stats` only — there is
+**Was:** `LogicHost` exposes `new`, `run`, `registry`, and `bytecode_cache_stats` only — there is
 **no** `shutdown()` / `close()` / `dispose()` and **no `impl Drop`**. `JsPool` drops a runtime only
 when the pool is already full (`pool.rs`); otherwise the pooled QuickJS runtimes — and, with any I/O
 feature enabled (`db`/`redis`/`amq`/`mongo`/`mail`/`s3`/`http`/`auth`), the driver connections and the
-`db` circuit breaker the host holds — live until process exit.
+`db` circuit breaker the host holds — live until process exit. (The driver-backed
+capabilities and the `db` breaker no longer exist at all — see items 7 and 9.)
 
 **Gap:** a consumer handling `SIGTERM` (the `runlet` binary, or an embedder like reactive-database-pg)
 can't cleanly:
@@ -96,7 +97,7 @@ runtime thread / warm before off-runtime use." Pure documentation — no code ch
 > **Resolved:** `LogicHost::pool_stats() -> PoolStats { size, idle, in_flight }` exposes the warm-slot
 > count, currently-idle runtimes, and in-flight executions for operability gauges and drain loops.
 
-**Today:** only `bytecode_cache_stats()` is exposed.
+**Was:** only `bytecode_cache_stats()` is exposed.
 
 **Gap:** consumers exporting operability metrics can't see pool size / in-flight / saturation.
 

@@ -121,14 +121,14 @@ pub(crate) enum Admission {
         /// Global bulkhead permit (Tier 1).
         global: OwnedSemaphorePermit,
     },
-    /// The partition exceeded its per-partition share (`429 PARTITION_OVERLOADED`).
+    /// The partition exceeded its per-partition share (`503 PARTITION_OVERLOADED`).
     PartitionBusy,
-    /// The global bulkhead is saturated (`429 OVERLOADED`).
+    /// The global bulkhead is saturated (`503 OVERLOADED`).
     GlobalBusy,
 }
 
 /// Acquires the partition (Tier 5) + global bulkhead (Tier 1) permits, recording the shed
-/// and returning the ready-to-send `429` response when either limit is hit. `Ok` carries
+/// and returning the ready-to-send `503` response when either limit is hit. `Ok` carries
 /// the permits to hold across the execution span. `busy_meta` is consumed only on a shed.
 pub(crate) fn admit(
     state: &AppState,

@@ -249,8 +249,8 @@ SHALL derive from a single projection over the existing `(retryable, owner)` cla
 from per-call-site status literals.
 
 Within `retryable = true`, the code SHALL be `500` for box-internal (`INTERNAL`) and `503` for
-every other retryable failure, **including capacity/quota** (`OVERLOADED`, `PARTITION_OVERLOADED`,
-`QUOTA_EXCEEDED`). The status `429` SHALL NOT be used: its `4xx` digit would make a status-line
+every other retryable failure, **including capacity** (`OVERLOADED`,
+`PARTITION_OVERLOADED`). The status `429` SHALL NOT be used: its `4xx` digit would make a status-line
 worker park a retryable response. Every `503` (and `500`) response SHALL carry a `Retry-After`
 header, seeded from the relevant circuit-breaker cool-down where one exists and otherwise a
 configured default.
@@ -288,12 +288,12 @@ handler-owned error and follows the handler-declared rule below, not this one.
 
 #### Scenario: Retryable capability outage is not acked
 
-- **WHEN** a handler's uncaught `db` call fails with a retryable code (e.g. `DB_DEADLOCK`, `DB_CONNECTION`, `DB_TIMEOUT`, `DB_CIRCUIT_OPEN`)
+- **WHEN** a handler's uncaught capability call (e.g. a composed `CapabilityDef`) fails with a retryable error
 - **THEN** the response status is `503` with a `Retry-After` header, and the `{type: "capability", retryable: true, ...}` envelope is unchanged in the body
 
 #### Scenario: Permanent capability failure parks
 
-- **WHEN** a handler's uncaught `db` call fails with a non-retryable code (e.g. `DB_CONSTRAINT`, `DB_QUERY`)
+- **WHEN** a handler's uncaught capability call fails with a non-retryable error
 - **THEN** the response status is `4xx` (not `200`) and the envelope reports `retryable: false`
 
 ### Requirement: Handler-declared retryability (opt-in)

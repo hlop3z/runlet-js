@@ -80,8 +80,8 @@ type EmitFn = (kind: string, value: unknown) => void;
  * `console.log` — a stateless box behind a gateway cannot promise "prints to a stream you own".
  *
  * Each call takes a **Serilog-style message template** with `{name}` placeholders plus a properties
- * object; the entry keeps the template, the named properties, and the rendered message. Where the
- * entry goes (a tenant stream, and/or inline on the response) is **platform policy** — the script
+ * object; the entry keeps the template, the named properties, and the rendered message. Entries
+ * come back inline on the response; where they go from there is **gateway policy**, and the script
  * never chooses a sink. Entries logged before a handler throws are still captured.
  *
  * @example
