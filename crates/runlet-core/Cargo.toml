@@ -20,7 +20,8 @@ crossbeam-queue.workspace = true
 rquickjs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# Retained for the host's tokio `Handle` (vestigial; see host.rs) and the engine seam.
+# `sync::Semaphore` backs the per-partition bulkhead (partition.rs); `task::spawn_blocking`
+# runs the SSRF guard's blocking DNS resolution (ssrf.rs).
 tokio.workspace = true
 uuid.workspace = true
 base64.workspace = true
@@ -54,8 +55,7 @@ full = ["http"]
 http = ["dep:reqwest"]
 # The always-on compiled-bytecode cache (bytecode.rs) is unconditional — `moka` is a normal
 # dependency above, not a feature. It covers the ES-module source path only (classic scripts
-# still recompile). The declare-vs-load microbenchmark lives in the sibling `runlet-bench` crate
-# (kept out of this crate so the production lint gauntlet doesn't apply to criterion's code).
+# still recompile).
 
 [lints]
 workspace = true

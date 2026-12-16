@@ -3,7 +3,6 @@ resolver = "3"
 members = [
     "crates/runlet-core",
     "crates/runlet",
-    "crates/runlet-bench",
     "examples/kv-capability",
     "examples/tauri-embed",
 ]
@@ -29,13 +28,6 @@ axum = { version = "0.8", features = ["json"] }
 mimalloc = { version = "0.1", default-features = false }
 # `json` for structured stdout logs, `env-filter` for RUST_LOG-style level control.
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
-# -- observability: W3C `traceparent` correlation only (no span export). `trace` is the minimal
-# feature that compiles the propagator (`opentelemetry_sdk::propagation::TraceContextPropagator`)
-# and the `SpanContext` type — no gRPC stack (`tonic`/`prost`) is linked. Metrics stay Prometheus
-# PULL; logs are JSON to stdout via tracing-subscriber.
-opentelemetry = { version = "0.28", default-features = false, features = ["trace"] }
-opentelemetry_sdk = { version = "0.28", default-features = false, features = ["trace"] }
-
 # -- shared --
 serde = { version = "1", features = ["derive"] }
 # Vetted, single-purpose constant-time equality primitive (`ConstantTimeEq`), already present
@@ -107,7 +99,7 @@ minijinja = "2"
 # always-on bytecode cache can carry an `#[expect(unsafe_code, reason = …)]` (the lone unsafe in
 # the workspace; see runlet-core `engine.rs::load_bytecode`). Every other unsafe still
 # hard-errors. To restore `forbid` everywhere else, move that one call into a dedicated
-# non-inheriting crate (as `runlet-bench` already opts out of these lints).
+# non-inheriting crate.
 unsafe_code = "deny"
 missing_docs = "deny"
 unused = { level = "deny", priority = -1 }

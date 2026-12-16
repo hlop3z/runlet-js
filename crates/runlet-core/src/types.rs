@@ -12,7 +12,7 @@ use crate::capability::CapabilityDef;
 /// The always-on base type surface. First in the generated file.
 ///
 /// Carries the `Std` namespace interface + its derived globals (`$`/`json`/`log`/`emit`),
-/// `Handler`, the injectable `hasura/client` module, and the `meta.io` response typing.
+/// `Handler`, and the `meta.io` response typing.
 pub const BASE_TYPES_DTS: &str = include_str!("js/base.d.ts");
 /// The in-engine `http` capability's editor fragment (part of the enumerated mux-bypass surface).
 pub const HTTP_TYPES_DTS: &str = include_str!("js/http.d.ts");

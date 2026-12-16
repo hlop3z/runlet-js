@@ -155,6 +155,6 @@ return json({ due: d }, null); // -> { "due": "2026-07-10T13:30:00Z" }
 - **Zones:** `in_zone("Area/City")` → a view; `epoch_ms()` never changes.
 - **Out:** `iso(zone?)` / `unix()` / `epoch_ms()` / `format(pattern, zone?)`; `json()` → ISO string.
 
-**Next:** [Hasura — GraphQL the easy way →](11-hasura.md)
+**Next:** [`text` — tidy strings the easy way →](12-text.md)
 
 [← Back to the guide](README.md)

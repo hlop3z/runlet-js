@@ -30,19 +30,17 @@ Read these in order. Each one is short.
    use-but-never-see secrets. Always on (no setup) for `crypto`. 🧰
 6. **[`datetime` — dates & times done right](10-datetime.md)** — parse, calendar math,
    period boundaries, and **timezone-correct** answers. Always on. 📅
-7. **[Hasura — GraphQL the easy way](11-hasura.md)** — the `hasura/client` module:
-   query Hasura with one line and never miss a hidden GraphQL error. 🚀
-8. **[`text` — tidy strings the easy way](12-text.md)** — clean, pad, slug, and mask
+7. **[`text` — tidy strings the easy way](12-text.md)** — clean, pad, slug, and mask
    strings with Python-style names (`lower`, `strip`, `zfill`, `slugify`). Always on. ✂️
-9. **[`list` & `dict` — tidy tables and records](13-lists-and-dicts.md)** — filter, sort,
+8. **[`list` & `dict` — tidy tables and records](13-lists-and-dicts.md)** — filter, sort,
    group, and sum by field name, no functions needed (`where`, `sort_by`, `group_by`, `sum`,
    `get`). Always on. 📋
-10. **[`template` — fill-in-the-blank text](14-template.md)** — turn data into invoices, emails,
+9. **[`template` — fill-in-the-blank text](14-template.md)** — turn data into invoices, emails,
    SMS, and receipts with `{{ blanks }}`; `html` mode auto-escapes, `text` mode is verbatim.
    Always on. 📝
-11. **[`check` — is this number typed right?](15-check.md)** — catch typos in cards, barcodes,
+10. **[`check` — is this number typed right?](15-check.md)** — catch typos in cards, barcodes,
    and bank codes with their built-in check digit (`luhn`, `gtin`, `iso7064`). Always on. ✅
-12. **[When Things Go Wrong (Errors)](99-errors.md)** — what the robot hands back when
+11. **[When Things Go Wrong (Errors)](99-errors.md)** — what the robot hands back when
    something fails, and how to read it. 🚦
 
 ## The super-powers 🦸

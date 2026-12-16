@@ -19,7 +19,8 @@ release image is **musl-static** (Alpine builder → distroless), this ceiling s
 
 ## Isolating the cause
 
-`crates/runlet-bench/src/bin/sweep.rs` drives a rising thread count against a pure-compute handler
+`crates/runlet-bench/src/bin/sweep.rs` (since removed on the `strip-leftovers` change; recover it
+from git history to re-run) drove a rising thread count against a pure-compute handler
 (`function handler(ctx){ return json(ctx.n + 1); }`, no `io.call`, no value-util so lazy `$std`
 stays unbuilt) and reports aggregate req/s. Two **controls** in the same binary localize where the
 serialization lives — each is deliberately below a different layer:
