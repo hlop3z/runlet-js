@@ -2,6 +2,11 @@
 
 Real-world scenarios where a sandboxed JS execution engine fits.
 
+> **Where a use case says "DB" or names a backend:** the box holds no database driver or
+> credentials. A script reaches your data through `$std.http` to a service you run next to the
+> box, or, if you embed `runlet-core` in your own binary, through a capability you compile in
+> (`$std.io.call`). See [Capabilities](03-capabilities.md).
+
 ---
 
 ## Workflow Automation & Integrations
@@ -35,19 +40,19 @@ runlet covers the **programmable logic layer** of a gateway. Pair it with nginx/
 ```
 Client -> Nginx -> runlet /execute -> upstream APIs
                       |
-                      +-> db (auth, rate limits, config)
+                      +-> your services via $std.http (auth, rate limits, config)
 ```
 
-- **Auth & token validation** — Decode JWTs, validate API keys, check permissions against `$std.io.call` — reject before hitting upstream.
+- **Auth & token validation** — Decode JWTs, validate API keys, check permissions against your auth service via `$std.http` — reject before hitting upstream.
 - **Request transformation** — Reshape incoming payloads, inject headers, normalize formats before proxying via `$std.http.post`.
 - **Response aggregation** — Fan out to multiple upstreams with `$std.http.get`, merge into one response, return to client.
-- **Rate limiting** — Query a counter in DB, increment it, reject if over quota. Custom rules per tenant, endpoint, or plan tier.
+- **Rate limiting** — Ask a counter service to increment, reject if over quota. Custom rules per tenant, endpoint, or plan tier.
 - **Routing logic** — Script decides which upstream to call based on path, headers, tenant config, or A/B test assignment.
 - **Request validation** — Validate body schema, required fields, content types before forwarding. Return structured errors.
 - **API mocking** — Create mock endpoints for frontend dev or partner integration testing in seconds.
 - **API versioning** — Script translates between API versions: v1 callers get responses reshaped from the v2 upstream.
-- **Circuit breaking** — Track upstream error rates in DB; script returns a cached fallback when an upstream is degraded.
-- **Multi-tenant gateway** — Each tenant gets their own gateway logic via per-request `config`. One runlet instance, N tenants, zero leakage.
+- **Circuit breaking** — Read upstream error rates from a service you run; script returns a cached fallback when an upstream is degraded.
+- **Multi-tenant gateway** — Each tenant's logic is its own script (inline or a registered `key`), scoped by per-request `config` (`allowed_hosts`, `$std.env`/`$std.secrets`). One runlet instance, N tenants, and a fresh context per request, so nothing leaks between them.
 
 ## AI & LLM Agent Integration
 
@@ -76,7 +81,7 @@ Client -> Nginx -> runlet /execute -> upstream APIs
 ## DAM — Digital Asset Management
 
 - **Upload processing** — On asset upload, script generates metadata: extracts dimensions from context, assigns tags, sets expiration dates.
-- **Access control rules** — Script evaluates who can download what: check user role, asset license type, region restrictions via `$std.io.call`.
+- **Access control rules** — Script evaluates who can download what: check user role, asset license type, region restrictions via your policy service.
 - **Auto-tagging & classification** — Call an external AI tagging API via `$std.http.post`, write results back to DB. Per-tenant tagging rules.
 - **Asset transformation requests** — Script composes a transformation order (resize, watermark, format) and dispatches to a processing service via `$std.http.post`.
 - **Expiration & lifecycle** — Scheduled script queries DB for assets past retention date, flags for archival or deletion.
@@ -99,11 +104,11 @@ Client -> Nginx -> runlet /execute -> upstream APIs
 
 ## ERP — Enterprise Resource Planning
 
-- **Order validation** — Script checks inventory levels, credit limits, and shipping restrictions before order confirmation via `$std.io.call`.
+- **Order validation** — Script checks inventory levels, credit limits, and shipping restrictions before order confirmation.
 - **Invoice computation** — Calculate line items, taxes, currency conversion, and discounts. Each business unit gets its own tax script.
 - **Approval workflows** — Script evaluates approval rules: purchase over $10k needs VP sign-off, cross-department transfers need finance review.
 - **Inter-system sync** — Script bridges ERP and external systems: push orders to fulfillment API, pull tracking numbers back, update DB.
-- **Financial close scripts** — Period-end scripts run accruals, reconciliations, or FX revaluation against DB with transaction support.
+- **Financial close scripts** — Period-end scripts run accruals, reconciliations, or FX revaluation through your ledger service.
 - **Custom reporting** — Script aggregates across tables (orders + invoices + payments), applies business logic, returns report-ready data.
 
 ## POS — Point of Sale & E-Commerce
@@ -121,7 +126,7 @@ Client -> Nginx -> runlet /execute -> upstream APIs
 
 - **Input validation** — Server-side validation rules as JS. Share the same script between frontend preview and backend enforcement.
 - **Synthetic monitoring** — Periodically run scripts that test your APIs and alert on failures or latency spikes.
-- **Data migration scripts** — One-off backfills via `$std.io.call` with transaction support and automatic timeout.
+- **Data migration scripts** — One-off backfills through your data service, bounded by the execution timeout.
 - **Custom CI/CD steps** — Teams define build, test, or deploy steps as sandboxed scripts within a pipeline.
 
 ## Security & Observability
