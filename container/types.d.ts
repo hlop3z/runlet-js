@@ -1,5 +1,5 @@
 /**
- * Type definitions for the **jsbox** sandbox.
+ * Type definitions for the **runlet** sandbox.
  *
  * These describe the globals available inside the `handler(ctx)` function you
  * `POST /execute`. Keep this file beside your script and the shipped

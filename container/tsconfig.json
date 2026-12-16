@@ -1,7 +1,7 @@
 {
-  // Editor support for jsbox handler scripts: autocomplete + type-checking for
+  // Editor support for runlet handler scripts: autocomplete + type-checking for
   // the sandbox globals ($std, $, log, emit, …) declared in types.d.ts.
-  // Nothing is ever emitted — jsbox runs your .js as-is in QuickJS.
+  // Nothing is ever emitted — runlet runs your .js as-is in QuickJS.
   "compilerOptions": {
     "noEmit": true,
     "allowJs": true,

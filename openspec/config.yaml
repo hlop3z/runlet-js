@@ -2,7 +2,7 @@ schema: spec-driven
 
 # Project context — shown to AI when creating artifacts.
 context: |
-  jsbox: a sandboxed JavaScript execution service in Rust. Clients POST /execute a JS
+  runlet: a sandboxed JavaScript execution service in Rust. Clients POST /execute a JS
   `handler(ctx)` function plus a JSON context; the server runs it in an isolated QuickJS
   context (rquickjs) and returns {data, error, meta}. The single endpoint is the product.
 

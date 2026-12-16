@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integration tests for jsbox."""
+"""Integration tests for runlet."""
 
 import json
 import os
@@ -125,7 +125,7 @@ def _post_full(body: dict, headers: dict | None = None):
 
 
 def _parse_response(status: int, raw: bytes) -> dict:
-    """Parse a server response. A well-formed jsbox response is the JSON envelope; a
+    """Parse a server response. A well-formed runlet response is the JSON envelope; a
     non-JSON body (e.g. axum's plain-text deserialize rejection) is surfaced as a
     sentinel so tests can assert on the contract gap instead of crashing."""
     try:

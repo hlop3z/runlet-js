@@ -17,7 +17,7 @@ into every handler.
 
 ## The tool trichotomy
 
-jsbox has three ways to ship functionality to scripts, and they are **not
+runlet has three ways to ship functionality to scripts, and they are **not
 interchangeable** — picking the wrong one is the root of most failure modes other
 platforms have hit:
 
@@ -61,7 +61,7 @@ from a registry instead of the binary.
 
 Larger platforms got into trouble when shared code acquired **its own lifecycle**
 (versioning, resolution, mutation, trust) separate from the deployment lifecycle.
-jsbox's script registry deliberately has no such lifecycle, and modules inherit that
+runlet's script registry deliberately has no such lifecycle, and modules inherit that
 property. The specific rules:
 
 - **Immutable deploy-time artifacts; explicit, flat composition.** A script that needs
@@ -85,10 +85,10 @@ property. The specific rules:
   semver ranges produced left-pad and non-reproducible builds.)
 
 - **Static, load-time composition only.** No hot-reload, no module lifecycle, no unloading.
-  Restart is the reload mechanism — jsbox restarts in milliseconds. (OSGi/Jigsaw's dynamic
+  Restart is the reload mechanism — runlet restarts in milliseconds. (OSGi/Jigsaw's dynamic
   load/unload and classloader graphs were so complex the industry routed around them.)
 
-- **Plain QuickJS-compatible JS with no jsbox-specific magic.** Internal developers can
+- **Plain QuickJS-compatible JS with no runlet-specific magic.** Internal developers can
   unit-test modules with any JS runner; the only contract is to define the export and touch
   nothing else. (Google App Engine's forked/whitelisted stdlibs made code non-portable and
   untestable, and were scrapped for standard runtimes.)
@@ -122,7 +122,7 @@ are real ESM rather than a bespoke loader format.
   structurally, so the classification does not depend on rquickjs's wording.
 - **Synchronous settle.** Module evaluation returns a `Promise` (QuickJS allows top-level
   await), but `Promise::finish()` pumps the job queue to completion synchronously. Every
-  jsbox capability is sync FFI, so a module never genuinely suspends — it settles on the
+  runlet capability is sync FFI, so a module never genuinely suspends — it settles on the
   first pump. No async runtime is introduced; this fits the `spawn_blocking` model exactly,
   and the existing wall-clock interrupt still bounds it.
 - **Sandbox budget and read-only registry** apply unchanged: module code runs under the

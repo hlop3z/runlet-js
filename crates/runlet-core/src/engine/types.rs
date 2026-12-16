@@ -27,8 +27,8 @@ use crate::sys::SysConfig;
 /// run both tiers — see the consuming spec's "logic plane".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
-    /// The full jsbox capability set (per-request, opt-in) plus `emit`. The post-commit /
-    /// action tier — essentially jsbox's existing behavior.
+    /// The full capability set (per-request, opt-in) plus `emit`. The post-commit /
+    /// action tier — the stock server's behavior.
     Full,
     /// No I/O capabilities are injected (the in-engine `http` and every registered capability are
     /// withheld) and nondeterminism is neutralized on top of the existing

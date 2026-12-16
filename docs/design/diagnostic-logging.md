@@ -110,4 +110,4 @@ already use; the response field rides the same envelope as `effects`.
   BYO-endpoint style). The gateway owns routing.
 - **Log-based metrics; nestable tracing spans** (the box no longer emits spans at all — only
   JSON log lines and Prometheus metrics).
-- **The playground UI itself** (nexus owns it).
+- **The playground UI itself** (the gateway owns it).

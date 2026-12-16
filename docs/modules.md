@@ -55,15 +55,15 @@ esbuild src/pricing.ts \
 
 Then `cp` / mount `modules/` as `modules_dir`. Notes:
 
-- `--format=esm` is the format jsbox loads. `--bundle --packages=bundle` inlines your npm
+- `--format=esm` is the format runlet loads. `--bundle --packages=bundle` inlines your npm
   dependencies into the one file, so there are **no bare specifiers** (`import "lodash"`) left
-  for the runtime to resolve — only imports of _other jsbox modules_ resolve at runtime, and
+  for the runtime to resolve — only imports of _other runlet modules_ resolve at runtime, and
   only if they're registered.
 - `--platform=neutral` keeps Node built-ins (`fs`, `net`, …) out — they don't exist in the
   sandbox anyway. If your code imports them, that's a sign the logic belongs in a Rust
   capability, not a module.
 - Unit-test modules with any JS runner — they're plain QuickJS-compatible ES modules with no
-  jsbox-specific magic. The only contract is "export what the handler imports."
+  runlet-specific magic. The only contract is "export what the handler imports."
 
 ## What runs where (pick the right tool)
 

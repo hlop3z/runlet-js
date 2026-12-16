@@ -61,7 +61,7 @@ Every execution carries a wall-clock budget (`timeout_ms`), enforced by the engi
 interrupt handler; it bounds the whole handler **including every outbound `http` call**, so
 a slow downstream can never hold a runtime slot longer than the deadline. Cancellation is
 honored **by teardown, not an explicit cancel token**, and this is correct _because of
-jsbox's model_: each request gets a fresh `Context` and a fresh pooled runtime, and outbound
+runlet's model_: each request gets a fresh `Context` and a fresh pooled runtime, and outbound
 connections are per-call — dropping the timed-out execution frees the slot and the socket
 closes, which aborts the in-flight call. (An explicit cancel token is a possible refinement
 for embedders whose composed backends keep pooled connections.)
@@ -89,17 +89,17 @@ This is a _per-pod_ control, not a global guarantee. Under k8s with N replicas b
 balancer, the effective ceiling is per-pod × N, and it drifts as the HPA scales. **Global
 per-partition fairness belongs at the gateway** — the one component with the fleet-wide view
 of a key, and the place built for millions of tenants (rate limiting, often Redis-backed).
-jsbox's role is local self-protection: the global bulkhead stops the pod falling over; the
+runlet's role is local self-protection: the global bulkhead stops the pod falling over; the
 per-partition cap stops one key monopolizing a _single_ pod under sticky routing, hot-key
 skew, or a gateway gap. The reference deployment is therefore: **gateway = global per-key
-policy (rejects over-quota before fan-out); jsbox = per-pod bulkhead + per-pod partition
-backstop.** A true global limit enforced _in_ jsbox would require a shared store (Redis) on
+policy (rejects over-quota before fan-out); runlet = per-pod bulkhead + per-pod partition
+backstop.** A true global limit enforced _in_ runlet would require a shared store (Redis) on
 the hot path — feasible but adds a dependency, latency, and crash-leak handling; it is an
 opt-in path, not the default.
 
 ## Observability — `GET /metrics`
 
-The resilience tiers are only operable if they can be _seen_ firing. jsbox exposes a
+The resilience tiers are only operable if they can be _seen_ firing. runlet exposes a
 dependency-free Prometheus text endpoint (`src/metrics.rs`, no client library) with
 process-wide atomic counters incremented on each request's terminal outcome, plus live gauges
 read at scrape time: `runlet_executions_total{outcome}` (success / script_error /

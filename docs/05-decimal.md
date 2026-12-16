@@ -5,7 +5,7 @@
 Remember the decimal problem (`0.1 + 0.2 = 0.30000000000000004`)? Here's the fix — and a lot
 more, built for **money**.
 
-jsbox gives you two always-on helpers:
+runlet gives you two always-on helpers:
 
 - **`$`** (you can also write `$std.money`) — a **money** value that knows its currency. It rounds
   to the right number of cents by itself, refuses to mix currencies, and splits without losing
@@ -63,7 +63,7 @@ var gross = net.add_pct(8.25); // add 8.25% tax → 108.25 USD
 Two safety rules the money value enforces for you:
 
 - **No mixing currencies.** `$("1","USD").add($("1","EUR"))` throws — there's no exchange rate
-  inside jsbox, so it never guesses one.
+  inside runlet, so it never guesses one.
 - **Money times money isn't money.** `.mul` only takes a plain number. But **money ÷ money**
   _is_ allowed — it gives a plain `Decimal` **ratio** (great for margin or growth: `115/100 = 1.15`).
 
