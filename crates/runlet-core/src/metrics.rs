@@ -118,8 +118,6 @@ fn bucket_labels(extra: &str, le: &str) -> String {
 pub enum Capability {
     /// `http` (outbound HTTP).
     Http,
-    /// `s3` (object-store presign/usage).
-    S3,
 }
 
 /// Per-capability operation-latency histograms, one per [`Capability`]. Rendered as a
@@ -128,8 +126,6 @@ pub enum Capability {
 struct CapabilityLatencies {
     /// `http` request latency.
     http: LatencyHistogram,
-    /// `s3` op latency.
-    s3: LatencyHistogram,
 }
 
 impl CapabilityLatencies {
@@ -137,7 +133,6 @@ impl CapabilityLatencies {
     const fn histogram(&self, cap: Capability) -> &LatencyHistogram {
         match cap {
             Capability::Http => &self.http,
-            Capability::S3 => &self.s3,
         }
     }
 
@@ -145,13 +140,9 @@ impl CapabilityLatencies {
     /// `# TYPE` header then every capability's series carrying a `capability="…"` label.
     fn render(&self) -> String {
         let name = "runlet_capability_op_duration_seconds";
-        let series: Vec<String> = [("http", &self.http), ("s3", &self.s3)]
-            .into_iter()
-            .map(|(label, hist)| hist.render_series(name, &format!("capability=\"{label}\"")))
-            .collect();
+        let body = self.http.render_series(name, "capability=\"http\"");
         format!(
-            "# HELP {name} Per-capability operation latency.\n# TYPE {name} histogram\n{body}\n",
-            body = series.join("\n"),
+            "# HELP {name} Per-capability operation latency.\n# TYPE {name} histogram\n{body}\n"
         )
     }
 }
@@ -408,8 +399,6 @@ mod tests {
     #[test]
     fn capability_latency_is_labeled() {
         let metrics = Metrics::default();
-        metrics.observe_op(Capability::S3, 4_000); // 4ms
-        metrics.observe_op(Capability::S3, 4_000);
         metrics.observe_op(Capability::Http, 120_000); // 120ms
         let text = metrics.render(1, 1, NO_CACHE);
         // One HELP/TYPE header for the whole family, series carry a `capability` label.
@@ -419,10 +408,6 @@ mod tests {
             1,
             "exactly one TYPE line for the family"
         );
-        assert!(text.contains(
-            "runlet_capability_op_duration_seconds_bucket{capability=\"s3\",le=\"0.005\"} 2"
-        ));
-        assert!(text.contains("runlet_capability_op_duration_seconds_count{capability=\"s3\"} 2"));
         assert!(text.contains(
             "runlet_capability_op_duration_seconds_bucket{capability=\"http\",le=\"0.1\"} 0"
         ));

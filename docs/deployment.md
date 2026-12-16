@@ -1,9 +1,9 @@
 # Deployment & production hardening
 
 runlet is a stateless service: `POST /execute` runs a JS `handler(ctx)` in a
-sandboxed QuickJS context and returns `{data, error, meta}`. The box ships **two in-engine
-built-ins** — `http` and `s3` — and links no network drivers and holds no backend
-credentials. Any other service (a database, cache, queue, mail relay, …) is reached over
+sandboxed QuickJS context and returns `{data, error, meta}`. The box ships **one in-engine
+built-in** — `http` — and links no network drivers and holds no backend
+credentials. Any other service (a database, cache, queue, mail relay, object storage, …) is reached over
 `$std.http` to a service you run and allowlist (§5). This guide is the operator's checklist for
 running it safely under load. Depth lives in the design notes
 ([resilience.md](design/resilience.md));
@@ -57,7 +57,7 @@ These are the difference between "internal demo" and "safe to point traffic at."
   explicitly set `allow_unauthenticated: true` to assert auth is terminated upstream
   (gateway/mesh). `/health` and `/metrics` stay open for probes/scrape. This is defense in
   depth *behind* the gateway, not a replacement for it.
-- **`debug: false`.** `debug: true` relaxes the SSRF private-IP block so `http`/`s3` can reach
+- **`debug: false`.** `debug: true` relaxes the SSRF private-IP block so `http` can reach
   localhost/LAN targets — it exists for local testing only. In production it would let a
   script-controlled URL reach your internal network. The default is already `false`; just
   make sure no production `config.json` sets it `true`.
@@ -92,7 +92,7 @@ breakers belong to whatever service you put behind `http` (§5):
 | `memory_limit`                         | Per-execution heap cap.                                         | Human sizes (`"32mb"`). A fat handler/module eats its own request's budget.                                                                                                                                                                  |
 | `max_stack_size`                       | Per-execution stack cap.                                        | Guards runaway recursion.                                                                                                                                                                                                                    |
 | `max_script_size` / `max_context_size` | Max bytes for the script and the context payload.               | Validated before execution. `max_context_size` left at `0` auto-derives to `memory_limit / 8`; an explicit value is **capped at `memory_limit / 4`** (the ~4× JSON-parse heap cost), so a max-size context always parses instead of OOM-ing. |
-| `max_ops`                              | Cap on total external operations (`http`/`s3`/…) per execution. | Bounds a handler's downstream fan-out.                                                                                                                                                                                                       |
+| `max_ops`                              | Cap on total external operations (`http`/…) per execution. | Bounds a handler's downstream fan-out.                                                                                                                                                                                                       |
 | `max_output_size`                      | Max bytes of JSON the handler may return.                       | `0` = off (bounded by `memory_limit`). Set it for untrusted scripts so one handler can't return a `memory_limit`-sized blob; over-cap fails `OUTPUT_TOO_LARGE` (422).                                                                         |
 
 Sizes accept human-readable byte strings (`"32mb"`, `"1mb"`). The body limit is derived from
@@ -100,7 +100,7 @@ Sizes accept human-readable byte strings (`"32mb"`, `"1mb"`). The body limit is 
 
 ## 4. Outbound TLS and the `http` allowlist
 
-Every outbound connection originates from the box's in-engine `http`/`s3` clients, which reuse
+Every outbound connection originates from the box's in-engine `http` client, which reuses
 the single process-wide `aws-lc-rs` rustls provider — no second crypto stack. For an internal
 CA / self-signed cert, mount your CA bundle into the image's trust path.
 
@@ -165,10 +165,10 @@ everything; the gateway in front of it decides what that means. Concretely, the 
 
 - **Is the only way in.** Run the box with `access_token` set (the boot guard refuses a
   non-loopback bind without it) and restrict network access with a `NetworkPolicy` so only the
-  gateway can reach `/execute` and `/batch`. The token plus the network placement are the box's
+  gateway can reach `/execute`. The token plus the network placement are the box's
   whole caller-security story.
 - **Owns identity, authorization and quota.** Authenticate the caller, decide whether they may run
-  the script and which `config` (hosts, `s3`, `sys`) they may pass, and enforce plan limits
+  the script and which `config` (hosts, `sys`) they may pass, and enforce plan limits
   **before** forwarding. The box applies no per-caller policy.
 - **Sets `X-Partition-Key` per tenant.** It is the fairness bucket and the handler bytecode-cache
   namespace (§6). Use `tenant:bucket` if you want finer fairness.
@@ -185,8 +185,8 @@ the section — so an upgrade can't silently drop a policy you thought was enfor
 `$std.secrets` values are **opaque handles** inside JS — the plaintext never enters the sandbox;
 a script can only ever return the `"[secret:NAME]"` placeholder, never the value (see
 [docs/09-sys.md](09-sys.md)). Supply them in `config.sys`. The request `config` carries no
-driver credentials (they live in the services behind `http`, §5), but `config.sys.secrets` and
-`config.s3` do, so terminate TLS in front of runlet and don't log request bodies.
+driver credentials (they live in the services behind `http`, §5), but `config.sys.secrets`
+does, so terminate TLS in front of runlet and don't log request bodies.
 
 ## 9. Kubernetes specifics
 
@@ -216,37 +216,21 @@ Scrape `GET /metrics` (Prometheus text, no client library). The series and sugge
 | `runlet_overload_total{scope}`                      | Sustained `global` shedding (under-provisioned) or `partition` shedding (a hot key). |
 | `runlet_bulkhead_permits_available` / `_total`      | Available trending toward 0 = at capacity (scale).                                   |
 | `runlet_execution_duration_seconds`                 | SLO latency objectives via `histogram_quantile` (p95/p99).                           |
-| `runlet_capability_op_duration_seconds{capability}` | Which downstream (`http`/`s3`) is slow, not just total.                               |
+| `runlet_capability_op_duration_seconds{capability}` | Which downstream (`http`) is slow, not just total.                                   |
 
 Every response also carries `meta.trace_id`, logged server-side with the raw cause — grep one
 ID across the mesh for support.
 
-**Three signals, hybrid transport.** Metrics stay **Prometheus PULL** (`/metrics`, above) — the
+**Two signals, one transport.** Metrics stay **Prometheus PULL** (`/metrics`, above) — the
 low-cardinality, always-scrapable pillar. Logs are **structured JSON to stdout** (the collector
-tails them, so a collector outage never loses logs). Traces **PUSH via OTLP** to a collector.
-The box records no caller identity; the request span carries the outcome and the partition key
-(an attribute, **never** a metric label). Put tenant/user on the gateway's own spans — the trace
-continues across edge → box, so they land in the same trace.
+tails them, so a collector outage never loses logs). There is **no OTLP trace export** from the
+box. The box records no caller identity, and trace ids are log/response fields, **never** metric
+labels.
 
-**Enable tracing** with a `telemetry` config block:
-
-```json
-"telemetry": {
-  "otlp_endpoint": "http://otel-collector:4317",
-  "sample_ratio": 0.1,
-  "service_name": "runlet"
-}
-```
-
-- `otlp_endpoint` — OTLP/gRPC collector address. **Omit to disable tracing** (logs still emit).
-  Plaintext by default (a local/in-pod collector terminates TLS to the backend, not the box) — so
-  no second crypto stack is linked. Point it at a sidecar/daemonset collector.
-- `sample_ratio` — fraction of **box-started** root traces to sample (`0.0`–`1.0`). A propagated
-  edge `traceparent` decision is always honored; the collector does tail-sampling for errors/slow.
-- Export is non-blocking (batch processor, drop-on-full) and fail-open: an unreachable collector
-  never fails startup or a request. On graceful shutdown buffered spans are flushed.
-- **Edge propagation:** for one trace across gateway → box, the gateway injects a W3C
-  `traceparent`; the box continues it. Without one, box-rooted traces still work.
+**Edge correlation:** for one trace across gateway → box, the gateway injects a W3C
+`traceparent`; the box continues it and reports the same id in `meta.trace_id` and its log
+lines. Without one the box generates a fresh UUID — correlation never fails a request. Put
+tenant/user on the gateway's own spans; it owns the export side.
 
 ## 11. Supply chain
 

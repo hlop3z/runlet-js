@@ -18,15 +18,15 @@
  * @remarks
  * **One namespace, `$std`.** Every built-in lives on the single {@link Std} namespace object —
  * value-utils (`$std.money`, `$std.decimal`, `$std.text`, `$std.datetime`, `$std.list`,
- * `$std.dict`), capabilities (`$std.io`, `$std.http`, `$std.s3`), the runtime stdlib
+ * `$std.dict`), capabilities (`$std.io`, `$std.http`), the runtime stdlib
  * (`$std.crypto`, `$std.env`, `$std.secrets`), and the channels (`$std.json`, `$std.log`,
  * `$std.emit`). A curated few are also mirrored to bare globals for the highest-frequency calls:
  * `$` (= `$std.money`), `json`, `log`, and `emit` — each the *same object* as its `$std` member.
  *
- * **Capabilities are opt-in.** The box ships two built-ins, each enabled by its own
- * config: `$std.http` exists when `config.allowed_hosts` is non-empty, `$std.s3` when
- * `config.s3` is present. Otherwise the member is `undefined` (e.g.
- * `typeof $std.s3 === "undefined"`). They are typed here as
+ * **Capabilities are opt-in.** The box ships one built-in, enabled by its own
+ * config: `$std.http` exists when `config.allowed_hosts` is non-empty.
+ * Otherwise the member is `undefined` (e.g.
+ * `typeof $std.http === "undefined"`). It is typed here as
  * always-present for convenient autocomplete; guard with `typeof` if a
  * capability is optional.
  * `$std.json`, `$std.money`, `$std.decimal`, `$std.datetime`, and `$std.crypto` are pure and
@@ -824,66 +824,6 @@ interface ResponseMeta {
   io: Record<string, IoMetric[]>;
 }
 // ─────────────────────────────────────────────────────────────────────────────
-// Batch wire envelope — the `POST /batch` request/response shapes (client-side types)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** One item of a {@link BatchRequest}: the single-execute body plus an optional client `id`. */
-interface BatchItem {
-  /** Inline JS source defining `handler(ctx)` (exactly one of `script` / `key`). */
-  script?: string;
-  /** Registered-script key (exactly one of `script` / `key`). */
-  key?: string;
-  /** JSON context passed as `ctx` to the handler. */
-  context?: unknown;
-  /** Per-item config (capabilities, `io`) — same shape as `/execute`. */
-  config?: unknown;
-  /** Optional client correlation id, echoed on the matching result for subset-retry. */
-  id?: string;
-}
-
-/** The `POST /batch` request body: an ordered list of independent items. */
-interface BatchRequest {
-  /** The items to execute (bounded by `batch.max_items` / `batch.max_input_bytes`). */
-  items: BatchItem[];
-}
-
-/** One entry of {@link BatchResponse.results}: the single-execute envelope plus the echoed `id`. */
-interface BatchResultItem {
-  /** The item's success payload, or `null` on a system error. */
-  data: unknown;
-  /** The item's error (application error from `json(...)`, or a structured system envelope). */
-  error: unknown;
-  /** The item's metadata (same shape as a single response's `meta`). */
-  meta: ResponseMeta;
-  /** The client id from the corresponding request item, when supplied. */
-  id?: string;
-}
-
-/** Batch-level summary attached to a {@link BatchResponse}. */
-interface BatchMeta {
-  /** Number of items in the batch. */
-  items: number;
-  /** Items that executed successfully. */
-  ok: number;
-  /** Items that failed (rejected, engine error, or truncated). */
-  failed: number;
-  /** Wall-clock duration of the whole batch, milliseconds. */
-  duration_ms: number;
-  /** Batch correlation id (shared by every item's `meta.trace_id`). */
-  trace_id: string;
-}
-
-/**
- * The `POST /batch` response: order-preserving per-item envelopes plus a batch summary. An admitted
- * batch is always HTTP 200; per-item failures live in `results[i].error`.
- */
-interface BatchResponse {
-  /** One envelope per request item, in request order. */
-  results: BatchResultItem[];
-  /** Batch-level summary. */
-  meta: BatchMeta;
-}
-// ─────────────────────────────────────────────────────────────────────────────
 // `$std.crypto` / `$std.env` / `$std.secrets` — runtime stdlib (crypto always on)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -991,7 +931,7 @@ interface Io {
  * curated subset (identity-equal references). `$std` is deep-frozen before your `handler` runs.
  *
  * Value-utils and `crypto` are always available; `env`/`secrets` populate only with `config.sys`;
- * `io`/`http`/`s3` exist only when enabled (guard with `typeof` if optional). Under the
+ * `io`/`http` exist only when enabled (guard with `typeof` if optional). Under the
  * deterministic profile `$std.datetime.now` and `$std.crypto.uuid` are removed.
  */
 interface Std {
@@ -1015,8 +955,6 @@ interface Std {
   io: Io;
   /** SSRF-guarded HTTP client. Present only when `config.allowed_hosts` is set. See {@link HttpClient}. */
   http: HttpClient;
-  /** S3-compatible storage helper. Present only when `config.s3` is set. See {@link S3}. */
-  s3: S3;
   /** Pure crypto + encoding helpers (always available). See {@link SysCrypto}. */
   crypto: SysCrypto;
   /** Plain operator config values from `config.sys.env`. See {@link SysEnv}. */
@@ -1192,120 +1130,3 @@ interface HttpClient {
 
 // The HTTP client is reached as `$std.http` (see the {@link Std} namespace); it has no bare global.
 // Present only when `config.allowed_hosts` is non-empty — guard with `typeof $std.http`.
-
-// ─────────────────────────────────────────────────────────────────────────────
-// `s3` — presigned URLs + folder usage (present when `config.s3` is set)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** HTTP method a presigned URL is signed for. */
-type S3Method = "PUT" | "GET" | "HEAD" | "DELETE";
-
-/** Options for {@link S3.upload_url} / {@link S3.download_url}. */
-interface S3PresignOptions {
-  /** Object key (path within the bucket), e.g. `"uploads/photo.jpg"`. */
-  key: string;
-  /** Link lifetime in seconds. Defaults to `config.s3.expires`; capped at `max_expires`. */
-  expires?: number;
-}
-
-/** Options for the general {@link S3.sign_url}. */
-interface S3PresignGeneralOptions extends S3PresignOptions {
-  /** HTTP method to sign for. Defaults to `"PUT"`. */
-  method?: S3Method;
-}
-
-/** Result of {@link S3.sign_url} / {@link S3.upload_url} / {@link S3.download_url}. */
-interface S3PresignResult {
-  /** The signed URL the browser uses directly. */
-  url: string;
-  /** The method the URL is signed for. */
-  method: S3Method;
-  /** The link's lifetime in seconds. */
-  expires: number;
-}
-
-/** Options for {@link S3.upload_form}. */
-interface S3PresignPostOptions {
-  /** Object key the upload will be stored under. */
-  key: string;
-  /** Link lifetime in seconds. Defaults to `config.s3.expires`. */
-  expires?: number;
-}
-
-/**
- * Result of {@link S3.upload_form} — a browser POST policy whose size limit the
- * object store enforces (the cap comes from `config.s3.max_upload_size`).
- */
-interface S3PresignPostResult {
-  /** The POST target URL. */
-  url: string;
-  /** Form fields to send before the `file` part. */
-  fields: { [field: string]: string };
-  /** The enforced maximum object size in bytes. */
-  max_bytes: number;
-  /** The policy's lifetime in seconds. */
-  expires: number;
-}
-
-/** Options for {@link S3.usage}. */
-interface S3UsageOptions {
-  /** Key prefix to total, e.g. `"user-a/"`. Omit to total the whole bucket. */
-  prefix?: string;
-}
-
-/** Result of {@link S3.usage}. */
-interface S3UsageResult {
-  /** The prefix that was totalled (empty string = whole bucket). */
-  prefix: string;
-  /** Total size in bytes of all objects under the prefix. */
-  bytes: number;
-  /** Number of objects under the prefix. */
-  objects: number;
-}
-
-/** Options for {@link S3.delete}. */
-interface S3DeleteOptions {
-  /** Object key to delete, e.g. `"user-a/photo.jpg"`. */
-  key: string;
-}
-
-/** Result of {@link S3.delete}. */
-interface S3DeleteResult {
-  /** The key that was deleted. */
-  key: string;
-  /** Always `true` on success (S3 delete is idempotent — a missing key still succeeds). */
-  deleted: boolean;
-}
-
-/**
- * S3-compatible storage helper for `config.s3` (AWS S3, Cloudflare R2, MinIO,
- * Backblaze B2, …). Signing a URL is pure crypto — the server never touches your
- * files; `usage` and `delete` are the calls that connect. The `endpoint` is
- * operator-config and SSRF-guarded. The sign helpers / `delete` throw on an empty `key`.
- */
-interface S3 {
-  /** Signs a `PUT` upload link. */
-  upload_url(opts: S3PresignOptions): S3PresignResult;
-  /** Signs a `GET` download link. */
-  download_url(opts: S3PresignOptions): S3PresignResult;
-  /** Signs a size-limited browser POST upload form (cap from `config.s3.max_upload_size`). */
-  upload_form(opts: S3PresignPostOptions): S3PresignPostResult;
-  /** Signs a URL for any `method` (default `"PUT"`). `DELETE` needs `config.s3.allow_delete`. */
-  sign_url(opts: S3PresignGeneralOptions): S3PresignResult;
-  /**
-   * Totals the bytes and object count under a key prefix by listing the bucket.
-   * No native "folder size" exists in S3, so this walks every object under the
-   * prefix; each 1000-object page counts against `max_ops`.
-   * @example const u = $std.s3.usage({ prefix: "user-a/" }); // { prefix, bytes, objects }
-   */
-  usage(opts?: S3UsageOptions): S3UsageResult;
-  /**
-   * Deletes one object. **Destructive and opt-in** — throws unless the operator
-   * set `config.s3.allow_delete = true`, even when `s3` is otherwise configured.
-   * @example const d = $std.s3.delete({ key: "user-a/old.jpg" }); // { key, deleted: true }
-   */
-  delete(opts: S3DeleteOptions): S3DeleteResult;
-}
-
-// The S3 helper is reached as `$std.s3` (see the {@link Std} namespace); it has no bare global.
-// Present only when `config.s3` is supplied — guard with `typeof $std.s3`.

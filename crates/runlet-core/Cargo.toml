@@ -40,26 +40,18 @@ minijinja.workspace = true
 moka.workspace = true
 
 # ── Optional, per-capability deps ──
-# Only `http`/`s3` are in-engine (one is SSRF-guarded, the other is SigV4 signing), and both use
-# `reqwest`.
+# `http` is the only in-engine capability, and it uses `reqwest`.
 reqwest = { workspace = true, optional = true }
 
 # ── Capability features ──
-# The core exposes exactly two capability features — `http` (SSRF-guarded) and `s3` (pure
-# SigV4 signing) — the only two in-engine, code-carrying capabilities. Driver-backed capabilities
-# are user-composed as `CapabilityDef`s (no cargo feature: registration replaces feature gating);
-# the box ships none. A deterministic-only
+# The core exposes exactly one capability feature — `http` (SSRF-guarded) — the only in-engine,
+# code-carrying capability. Driver-backed capabilities are user-composed as `CapabilityDef`s (no
+# cargo feature: registration replaces feature gating); the box ships none. A deterministic-only
 # host builds with `default-features = false` and links nothing here. `runlet` enables `full`.
 [features]
 default = ["full"]
-full = ["http", "s3"]
-# Internal markers (not for direct use): `_io` is enabled by `http`/`s3` and gates the engine's
-# `inject_apis` (the in-engine `http`/`s3` collectors); `_throws` is enabled only by `s3` (the
-# lone in-engine *throwing* capability) and gates the `capability_fault_json` tag machinery.
-_io = []
-_throws = []
-http = ["dep:reqwest", "_io"]
-s3 = ["dep:reqwest", "_io", "_throws"]
+full = ["http"]
+http = ["dep:reqwest"]
 # The always-on compiled-bytecode cache (bytecode.rs) is unconditional — `moka` is a normal
 # dependency above, not a feature. It covers the ES-module source path only (classic scripts
 # still recompile). The declare-vs-load microbenchmark lives in the sibling `runlet-bench` crate

@@ -108,5 +108,6 @@ already use; the response field rides the same envelope as `effects`.
 - **Durable / guaranteed delivery** — logs stay lossy (observability-grade).
 - **Any box-side routing** — per-tenant streams, customer-owned external sinks (Fastly
   BYO-endpoint style). The gateway owns routing.
-- **Log-based metrics; nestable tracing spans** (the request is already one server-side OTel span).
-- **The playground UI itself** (nexus owns it) and **the `/batch` path surfacing logs.**
+- **Log-based metrics; nestable tracing spans** (the box no longer emits spans at all — only
+  JSON log lines and Prometheus metrics).
+- **The playground UI itself** (nexus owns it).

@@ -8,8 +8,8 @@
 //! centrally: the SSRF guard for [`Trust::ScriptControlled`] targets, and **fail-closed** denial
 //! (D9) when its own enforcement cannot be evaluated (a policy hook errors or panics).
 //!
-//! The in-engine capabilities (`http`/`s3`) do **not** route through this mux — they carry their
-//! own in-engine code and are the enumerated bypass surface (see `docs/design/composable-core.md`).
+//! The in-engine capability (`http`) does **not** route through this mux — it carries its
+//! own in-engine code and is the enumerated bypass surface (see `docs/design/composable-core.md`).
 
 use std::collections::HashMap;
 use std::fmt;

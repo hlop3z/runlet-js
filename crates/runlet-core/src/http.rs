@@ -49,7 +49,7 @@ const HTTP_BODY_TOO_LARGE: Fault = Fault::new("HTTP_BODY_TOO_LARGE", false, Erro
 
 /// An HTTP error carrying its classified [`Fault`] plus the raw message.
 ///
-/// Unlike `db`/`mail`/`s3`, `http` never throws (§13): the closure turns this into an
+/// Unlike a *throwing* capability, `http` never throws (§13): the closure turns this into an
 /// **in-band** `{ status: 0, error }` value the script inspects.
 #[derive(Debug)]
 struct HttpError {

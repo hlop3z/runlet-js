@@ -34,18 +34,6 @@ criteria = "safe-to-deploy"
 version = "1.0.14"
 criteria = "safe-to-run"
 
-[[exemptions.async-stream]]
-version = "0.3.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.async-stream-impl]]
-version = "0.3.6"
-criteria = "safe-to-deploy"
-
-[[exemptions.async-trait]]
-version = "0.1.89"
-criteria = "safe-to-deploy"
-
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -59,15 +47,7 @@ version = "0.41.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.axum]]
-version = "0.7.9"
-criteria = "safe-to-deploy"
-
-[[exemptions.axum]]
 version = "0.8.9"
-criteria = "safe-to-deploy"
-
-[[exemptions.axum-core]]
-version = "0.4.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.axum-core]]
@@ -246,10 +226,6 @@ criteria = "safe-to-deploy"
 version = "0.3.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.h2]]
-version = "0.4.15"
-criteria = "safe-to-deploy"
-
 [[exemptions.half]]
 version = "2.7.1"
 criteria = "safe-to-run"
@@ -284,10 +260,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.hyper-rustls]]
 version = "0.27.9"
-criteria = "safe-to-deploy"
-
-[[exemptions.hyper-timeout]]
-version = "0.5.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.hyper-util]]
@@ -334,10 +306,6 @@ criteria = "safe-to-deploy"
 version = "1.2.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.indexmap]]
-version = "1.8.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.ipnet]]
 version = "2.12.0"
 criteria = "safe-to-deploy"
@@ -345,10 +313,6 @@ criteria = "safe-to-deploy"
 [[exemptions.is-terminal]]
 version = "0.4.16"
 criteria = "safe-to-run"
-
-[[exemptions.itertools]]
-version = "0.10.3"
-criteria = "safe-to-deploy"
 
 [[exemptions.itoa]]
 version = "1.0.18"
@@ -403,10 +367,6 @@ version = "0.1.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.matchit]]
-version = "0.7.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.matchit]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
 
@@ -450,14 +410,6 @@ criteria = "safe-to-deploy"
 version = "0.28.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.opentelemetry-otlp]]
-version = "0.28.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.opentelemetry-proto]]
-version = "0.28.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.opentelemetry_sdk]]
 version = "0.28.0"
 criteria = "safe-to-deploy"
@@ -476,14 +428,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.phf_shared]]
 version = "0.12.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.pin-project]]
-version = "1.1.13"
-criteria = "safe-to-deploy"
-
-[[exemptions.pin-project-internal]]
-version = "1.1.13"
 criteria = "safe-to-deploy"
 
 [[exemptions.pin-project-lite]]
@@ -508,14 +452,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.proc-macro-crate]]
 version = "3.5.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.prost]]
-version = "0.8.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.prost-derive]]
-version = "0.8.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ptr_meta]]
@@ -687,10 +623,6 @@ version = "0.4.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.socket2]]
-version = "0.5.10"
-criteria = "safe-to-deploy"
-
-[[exemptions.socket2]]
 version = "0.6.4"
 criteria = "safe-to-deploy"
 
@@ -738,28 +670,12 @@ criteria = "safe-to-deploy"
 version = "0.26.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.tokio-stream]]
-version = "0.1.18"
-criteria = "safe-to-deploy"
-
-[[exemptions.tokio-util]]
-version = "0.7.18"
-criteria = "safe-to-deploy"
-
 [[exemptions.toml_edit]]
 version = "0.25.12+spec-1.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.toml_parser]]
 version = "1.1.2+spec-1.1.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.tonic]]
-version = "0.12.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.tower]]
-version = "0.4.13"
 criteria = "safe-to-deploy"
 
 [[exemptions.tower]]
@@ -784,10 +700,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.tracing-attributes]]
 version = "0.1.31"
-criteria = "safe-to-deploy"
-
-[[exemptions.tracing-opentelemetry]]
-version = "0.29.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.tracing-serde]]

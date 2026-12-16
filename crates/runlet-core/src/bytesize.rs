@@ -1,7 +1,7 @@
 //! Human-readable byte-size parsing, shared across config modules.
 //!
 //! Accepts a number (bytes) or a string like `"8mb"` / `"256kb"` / `"1gb"`. Used by
-//! [`crate::config`] (engine limits) and [`crate::s3`] (`max_upload_size`) so the
+//! [`crate::config`] (engine limits) so the
 //! `"25mb"` syntax means the same thing everywhere.
 
 use std::fmt;

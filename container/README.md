@@ -77,13 +77,13 @@ curl -X POST http://localhost:4172/execute \
 
 This folder ships `types.d.ts` and `tsconfig.json` so your editor gives you
 **autocomplete and type-checking** for the sandbox globals (`json`, `$`,
-`http`, `db`, `mail`, `s3`) with zero setup — just write a `.js` file here:
+`http`) with zero setup — just write a `.js` file here:
 
 ```js
 /** @type {Handler} */
 function handler(ctx) {
-  const usage = s3.usage({ prefix: "user-a/" });
-  return json({ bytes: usage.bytes, files: usage.objects }, null);
+  const res = $std.http.get("https://example.com/status");
+  return json({ status: res.status }, null);
 }
 ```
 
@@ -93,9 +93,9 @@ jsbox runs your `.js` as-is in QuickJS; `tsconfig.json` is editor-only
 (`noEmit`). Keep one handler script per file at the top level (each declares a
 global `handler`). The `tests/` examples are excluded for that reason.
 
-> `$std.http` and `$std.s3` are typed as always-present for convenience, but at
-> runtime each exists only when the request enables it — guard optional ones with
-> `typeof`. `http` is enabled by `config.allowed_hosts` and `s3` by `config.s3`.
+> `$std.http` is typed as always-present for convenience, but at runtime it
+> exists only when the request enables it — guard it with `typeof`. `http` is
+> enabled by `config.allowed_hosts`.
 > To reach a database or other service, run it (or a small HTTP adapter in front
 > of it) next to the box and allowlist it — e.g. `"allowed_hosts": ["localhost:8000"]`
 > — then call it with `$std.http`. Credentials stay in that service, never in the

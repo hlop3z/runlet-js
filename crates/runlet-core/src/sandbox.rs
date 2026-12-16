@@ -1,7 +1,7 @@
 //! Shared sandbox utilities: input-size validation, the script-error JSON helper, and the
 //! metric-collection apparatus.
 //!
-//! The generic [`Collector`] + its helpers back the in-engine capabilities (`http`/`s3`) and the
+//! The generic [`Collector`] + its helpers back the in-engine capability (`http`) and the
 //! engine's metric drain; a build without them (incl. a deterministic-only core) links none of it.
 
 /// Builds a JSON error string: `{"error": "message"}`.
@@ -40,8 +40,8 @@ pub fn validate_input_sizes(
     Ok(())
 }
 
-/// The per-execution metric apparatus used only by the in-engine capabilities (`http`/`s3`).
-#[cfg(any(feature = "http", feature = "s3"))]
+/// The per-execution metric apparatus used only by the in-engine capability (`http`).
+#[cfg(feature = "http")]
 mod collector {
     use std::sync::{Arc, Mutex};
 
@@ -91,5 +91,5 @@ mod collector {
     }
 }
 
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 pub(crate) use collector::{Collector, check_op_limit, drain, new_collector, record};

@@ -53,7 +53,7 @@ so a **program** can decide what to do:
 | Field       | What it tells you                                                                              |
 | ----------- | ---------------------------------------------------------------------------------------------- |
 | `type`      | the big bucket: `request`, `runtime`, `script`, or `capability` (see below)                    |
-| `source`    | who it came from: `engine`, `handler`, `http`/`s3`, or a capability your embedder composed |
+| `source`    | who it came from: `engine`, `handler`, `http`, or a capability your embedder composed |
 | `code`      | a stable label you can switch on, like `DB_CONSTRAINT`. Never changes meaning.                 |
 | `message`   | a short, safe sentence for humans. (Secrets/PII never go here.)                                |
 | `retryable` | `true` = trying again might help; `false` = it won't, don't bother                             |
@@ -92,7 +92,7 @@ of `retryable`; `owner` only picks *which* code inside the class.
 | **200** | success — and **only** success (`error` is `null`). An answer with an `error` is never `200`.                  |
 | **400** | your request was bad (`request` type: `MALFORMED_REQUEST`, `SCRIPT_XOR_KEY`)                                   |
 | **404** | the `key` you asked for isn't registered (`SCRIPT_NOT_FOUND`)                                                  |
-| **409** | operator misconfig a retry can't fix (`AUTH_REQUEST`, `S3_FORBIDDEN`, `RESOURCE_KIND_MISMATCH`)                |
+| **409** | operator misconfig a retry can't fix (`AUTH_REQUEST`, `RESOURCE_KIND_MISMATCH`)                                |
 | **413** | your script or context is over the size limit (`SCRIPT_TOO_LARGE` / `CONTEXT_TOO_LARGE`)                       |
 | **422** | can't process it and a retry won't help (typo, no `handler`, memory/op cap, a thrown script error, your park)  |
 | **500** | the robot itself broke (`INTERNAL`, rare!) — retry after the `Retry-After`                                     |
@@ -119,25 +119,25 @@ what.
 
 ## Catching tool errors yourself
 
-`s3` (and any capability an embedder composes into their own binary) **throws** when it fails.
+A capability an embedder composes into their own binary **throws** when it fails.
 If you don't catch one it becomes the answer, and its `retryable` decides the status (a
-retryable `S3_UPSTREAM` → `503`, a permanent `S3_FORBIDDEN` → `4xx`). Or `try/catch` and turn
+retryable upstream fault → `503`, a permanent one → `4xx`). Or `try/catch` and turn
 it into your own friendly answer — now it's *your* error (add `retryable: true` to opt into
 `503`):
 
 ```js
 function handler(ctx) {
   try {
-    const usage = $std.s3.usage({ prefix: "uploads/" });
-    return json({ bytes: usage.bytes }, null);
+    const res = $std.http.get("http://localhost:8000/health");
+    return json({ ok: res.status === 200 }, null);
   } catch (e) {
     // this is YOUR error now — it passes through exactly as you write it
-    return json(null, { message: "could not read storage usage", detail: e.message });
+    return json(null, { message: "could not reach the helper service", detail: e.message });
   }
 }
 ```
 
-`http` is the one exception: it **never throws**. A failed request comes back as data
+The built-in `http` is the exception: it **never throws**. A failed request comes back as data
 (`{ status: 0, error: { ... } }`), so you just check `res.status`.
 
 ## The decoder tables 🗂️
@@ -176,20 +176,11 @@ Want to handle specific cases? Switch on `code`. Here's every code, by tool.
 
 ### Tools (`type: "capability"`)
 
-A tool failure that reaches the top of the request (you didn't `try/catch` it) now
-**projects onto the status line** like any other error: a retryable code (`S3_UPSTREAM`,
-…) → `503` + `Retry-After`; a permanent one (`S3_FORBIDDEN`, …) → `4xx`. (This changed from the old behaviour, where every tool error
-was `200` — a retry worker couldn't see the difference.) The `retry`/`owner` columns below
-are exactly what drives that status.
-
-**`s3`:**
-
-| `code`         | retry | owner     | When                                                                        |
-| -------------- | ----- | --------- | --------------------------------------------------------------------------- |
-| `S3_UPSTREAM`  | yes   | operator  | Store errored or was unreachable (`usage`/`delete`). `details.http_status`. |
-| `S3_OP_LIMIT`  | no    | developer | Hit `max_ops` while listing.                                                |
-| `S3_FORBIDDEN` | no    | operator  | `delete` without `config.s3.allow_delete`. Operator misconfig ⇒ 409.        |
-| `S3_ERROR`     | no    | developer | Bad key/config / signing (fallback).                                        |
+A tool failure that reaches the top of the request (you didn't `try/catch` it)
+**projects onto the status line** like any other error: a retryable code → `503` +
+`Retry-After`; a permanent one → `4xx`. (This changed from the old behaviour, where every
+tool error was `200` — a retry worker couldn't see the difference.) The `retry`/`owner`
+columns below are exactly what drives that status.
 
 **`http`** (returned **in-band** as `{ status: 0, error }`, never thrown):
 
@@ -215,15 +206,6 @@ capability it targets:
 
 > New codes can show up over time, but they **never change meaning** and never move to a
 > different `type` — so it's always safe to switch on `code`.
-
-## Batches read the body, not the status 📦
-
-`POST /batch` is the exception to the traffic-light rule. An admitted batch always returns
-**`200`**, because its items each have their own outcome and can't share one status line.
-Every item carries its own `{ data, error, meta }` envelope inside `results[]`, so a batch
-consumer is an **envelope-reader** by construction: branch on each item's `error` +
-`retryable`, not on the batch's HTTP status. (Batch-level rejections — bad auth, a
-malformed body, over the item cap — are still non-`200`, since the whole request failed.)
 
 ## The receipt number — `trace_id` 🧾
 

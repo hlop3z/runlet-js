@@ -38,7 +38,7 @@ const DEFAULT_RETRY_AFTER_SECONDS: u32 = 1;
 )]
 pub(crate) struct Config {
     /// Local-dev switch. When `true`, the SSRF private-IP block is relaxed so
-    /// localhost / LAN targets (e.g. `MinIO`) work for `s3` and `api`. Never enable in
+    /// localhost / LAN targets work for `http`. Never enable in
     /// production — it removes the guard against internal/local targets.
     pub(crate) debug: bool,
     /// Include `error.debug` (stack traces + raw driver causes) in responses. Default
@@ -83,16 +83,6 @@ pub(crate) struct Config {
     /// `engine.allow_wildcard_hosts`) on a non-loopback bind — see [`Config::check_exposure`].
     #[serde(default)]
     pub(crate) assert_network_isolation: bool,
-    /// Distributed-tracing + structured-logging config (the `telemetry` block). Off by default:
-    /// with no `otlp_endpoint` the box emits structured JSON logs only (no OTLP export). See
-    /// `telemetry.rs`.
-    #[serde(default)]
-    pub(crate) telemetry: TelemetryConfig,
-    /// `POST /batch` fan-out caps (the `batch` block): the maximum item count and the combined-input
-    /// / total-response byte bounds. Always present with modest defaults; the endpoint is additive
-    /// (a request that never calls `/batch` is unaffected). See `docs/design` (batch-execute-endpoint).
-    #[serde(default)]
-    pub(crate) batch: BatchConfig,
     /// Whether a wall-clock `TIMEOUT` is classified retryable (default `true`). The box cannot tell
     /// a slow dependency (retrying helps) from a slow algorithm (retrying wastes budget), so this is
     /// an operator knob: `true` projects `TIMEOUT` to a `503` (retry, the retry ladder bounds a
@@ -135,78 +125,9 @@ impl Default for Config {
             access_token: None,
             allow_unauthenticated: false,
             assert_network_isolation: false,
-            telemetry: TelemetryConfig::default(),
-            batch: BatchConfig::default(),
             timeout_retryable: default_timeout_retryable(),
             retry_after_seconds: default_retry_after_seconds(),
             default_currency: None,
-        }
-    }
-}
-
-/// `POST /batch` fan-out caps (the `batch` block). Bounds both the request (item count +
-/// combined input bytes) and the response (total bytes), so a batch can neither be admitted
-/// oversize nor buffer an unbounded response (design D3/D6). Plain byte counts (not the
-/// human-readable size strings the engine block uses) — these are HTTP-layer request/response
-/// bounds, not engine sandbox limits.
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(default)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "the `max_` prefix is the stable JSON config key contract (max_items / max_input_bytes / max_response_bytes / max_shared_bytes)"
-)]
-pub(crate) struct BatchConfig {
-    /// Maximum items in one batch; a larger batch is rejected whole (`400`). Kept modest so a batch's
-    /// worst-case pool hold time stays bounded (design D3). Default `25`. The optional `before`/`after`
-    /// lifecycle phases do NOT consume item slots (design RQ3) — they are fixed per-batch overhead.
-    pub(crate) max_items: usize,
-    /// Maximum combined input bytes (Σ script + context over all items); an oversize batch body is
-    /// rejected whole (`400`) before any item is admitted. Default `4 MiB`.
-    pub(crate) max_input_bytes: usize,
-    /// Maximum total response bytes while assembling `results`; an item that would push the running
-    /// total past this is truncated to a classified size-limit error envelope rather than buffered
-    /// (design D6). Default `8 MiB`.
-    pub(crate) max_response_bytes: usize,
-    /// Maximum serialized bytes of the immutable shared context built by the `before` phase (design
-    /// RQ3/D4). A shared context exceeding this aborts the batch as a `before`-phase barrier failure
-    /// (non-200, no items run), never a per-item clamp. Default `4 MiB` (mirrors `max_input_bytes`,
-    /// since the shared context is input-shaped data handed read-only to every item).
-    pub(crate) max_shared_bytes: usize,
-}
-
-impl Default for BatchConfig {
-    fn default() -> Self {
-        Self {
-            max_items: 25,
-            max_input_bytes: 4 * 1024 * 1024,
-            max_response_bytes: 8 * 1024 * 1024,
-            max_shared_bytes: 4 * 1024 * 1024,
-        }
-    }
-}
-
-/// Distributed-tracing config (the `telemetry` block). Metrics stay Prometheus PULL; this block
-/// governs only trace export + the log/service name. Tracing is enabled iff `otlp_endpoint` is set.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub(crate) struct TelemetryConfig {
-    /// OTLP/gRPC collector endpoint (e.g. `http://localhost:4317`). `None` (default) ⇒ tracing
-    /// disabled; the box still emits structured JSON logs to stdout. Plaintext by default (a
-    /// local/in-pod collector terminates TLS to the backend, not the box).
-    pub(crate) otlp_endpoint: Option<String>,
-    /// Sampling ratio in `[0.0, 1.0]` for box-started root spans (a parent `traceparent` decision
-    /// is always honored). Default `1.0` — sample every self-rooted trace.
-    pub(crate) sample_ratio: f64,
-    /// `service.name` resource attribute reported to the collector. Default `runlet`.
-    pub(crate) service_name: String,
-}
-
-impl Default for TelemetryConfig {
-    fn default() -> Self {
-        Self {
-            otlp_endpoint: None,
-            sample_ratio: 1.0,
-            service_name: "runlet".to_owned(),
         }
     }
 }

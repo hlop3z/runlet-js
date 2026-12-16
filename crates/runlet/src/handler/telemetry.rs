@@ -1,5 +1,8 @@
-//! Per-request observability: tracing spans, the metrics endpoint, response assembly with the
-//! diagnostic `logs` channel, and capability-latency recording.
+//! Per-request observability: correlation-only trace ids (W3C `traceparent`), tracing spans,
+//! the metrics endpoint, response assembly with the diagnostic `logs` channel, and
+//! capability-latency recording.
+
+use std::sync::LazyLock;
 
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
@@ -7,12 +10,11 @@ use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response as AxumResponse};
 use tokio::task;
 use tracing::field::Empty;
-use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use uuid::Uuid;
 
-use opentelemetry::global;
-use opentelemetry::propagation::Extractor;
-use opentelemetry::trace::{Status, TraceContextExt as _};
+use opentelemetry::propagation::{Extractor, TextMapPropagator as _};
+use opentelemetry::trace::TraceContextExt as _;
+use opentelemetry_sdk::propagation::TraceContextPropagator;
 
 use runlet_core::engine::{EngineError, ExecOutcome};
 use runlet_core::host::{ExecMetrics, Outcome};
@@ -20,8 +22,14 @@ use runlet_core::metrics::{Capability, Metrics};
 
 use super::{AppState, Meta, RespCfg, engine_error_response, success_response};
 
-/// Adapts an axum [`HeaderMap`] to the `OTel` [`Extractor`] interface so the W3C
-/// `traceparent`/`tracestate` propagator can read the incoming trace context.
+/// The W3C trace-context propagator — the adopted (not hand-rolled) `traceparent` parser.
+/// No global propagator or tracer provider is installed: spans are never exported, so the
+/// propagator is used directly, only to *read* the incoming trace context.
+static PROPAGATOR: LazyLock<TraceContextPropagator> =
+    LazyLock::new(TraceContextPropagator::default);
+
+/// Adapts an axum [`HeaderMap`] to the `opentelemetry` crate's [`Extractor`] trait so the
+/// W3C `traceparent`/`tracestate` propagator can read the incoming trace context.
 pub(crate) struct HeaderExtractor<'a>(&'a HeaderMap);
 
 impl Extractor for HeaderExtractor<'_> {
@@ -34,32 +42,35 @@ impl Extractor for HeaderExtractor<'_> {
     }
 }
 
-/// Builds the `/execute` request span. Continues the edge trace when a valid W3C `traceparent`
-/// is present (parent-based sampling honors its decision), else starts a fresh root. The `partition`
-/// attribute and the terminal `outcome` are declared empty and filled later via `Span::current()`.
-/// Caller identity (tenant/user/plan) is never recorded here: it belongs on the gateway's spans.
-pub(crate) fn build_request_span(headers: &HeaderMap) -> tracing::Span {
-    let span = tracing::info_span!(
-        "execute",
-        otel.kind = "server",
-        partition = Empty,
-        outcome = Empty,
-    );
-    let parent = global::get_text_map_propagator(|prop| prop.extract(&HeaderExtractor(headers)));
-    span.set_parent(parent);
-    span
-}
-
-/// The active `OTel` trace id as a string. Valid (propagated or box-rooted) when tracing is
-/// enabled; a fresh UUID when it is disabled (no `OTel` layer ⇒ no valid span context).
-pub(crate) fn current_trace_id() -> String {
-    let context = tracing::Span::current().context();
-    let span_context = context.span().span_context().clone();
+/// Resolves the request's correlation trace id: the propagated id when a valid W3C
+/// `traceparent` is present, else a fresh UUID. A malformed or all-zero header degrades
+/// to the fallback silently — correlation never fails a request.
+pub(crate) fn resolve_trace_id(headers: &HeaderMap) -> String {
+    let context = PROPAGATOR.extract(&HeaderExtractor(headers));
+    let span = context.span();
+    let span_context = span.span_context();
     if span_context.is_valid() {
         span_context.trace_id().to_string()
     } else {
         Uuid::new_v4().to_string()
     }
+}
+
+/// Builds the `/execute` request span and the resolved correlation trace id. The id is
+/// recorded as a span field so every JSON log line inside the request carries the same
+/// `trace_id` the response's `meta` will. The partition attribute and the terminal
+/// `outcome` are declared empty and filled later via `Span::current()`. Caller identity
+/// (tenant/user/plan) is never recorded here: it belongs on the gateway's spans.
+pub(crate) fn build_request_span(headers: &HeaderMap) -> (tracing::Span, String) {
+    let span = tracing::info_span!(
+        "execute",
+        trace_id = Empty,
+        partition = Empty,
+        outcome = Empty,
+    );
+    let trace_id = resolve_trace_id(headers);
+    let _ = span.record("trace_id", trace_id.as_str());
+    (span, trace_id)
 }
 
 /// Records the resolved partition key as an attribute on the current request span (a span
@@ -89,14 +100,10 @@ pub(crate) const fn engine_error_outcome(err: &EngineError) -> &'static str {
     }
 }
 
-/// Records the terminal `outcome` on the current request span, marking the span as errored for
-/// any non-success outcome (so trace backends surface it).
+/// Records the terminal `outcome` on the current request span (it rides the JSON log lines;
+/// spans are correlation-only, never exported).
 pub(crate) fn record_span_outcome(outcome: &str) {
-    let span = tracing::Span::current();
-    let _ = span.record("outcome", outcome);
-    if outcome != "success" {
-        span.set_status(Status::error(outcome.to_owned()));
-    }
+    let _ = tracing::Span::current().record("outcome", outcome);
 }
 
 /// `GET /metrics` — Prometheus text exposition of the process-wide counters and live
@@ -174,7 +181,55 @@ pub(crate) fn record_capability_latencies(metrics: &Metrics, exec: &ExecMetrics)
     for metric in &exec.http {
         metrics.observe_op(Capability::Http, metric.duration_us());
     }
-    for metric in &exec.s3 {
-        metrics.observe_op(Capability::S3, metric.duration_us());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_trace_id;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    fn headers_with(traceparent: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        drop(headers.insert(
+            "traceparent",
+            HeaderValue::from_str(traceparent).expect("test header is valid"),
+        ));
+        headers
+    }
+
+    /// A valid W3C `traceparent` is adopted verbatim as the correlation id.
+    #[test]
+    fn valid_traceparent_adopted() {
+        let trace_id = "4bf92f3577b34da6a3ce929d0e0e4729";
+        let headers = headers_with(&format!("00-{trace_id}-00f067aa0ba902b7-01"));
+        assert_eq!(resolve_trace_id(&headers), trace_id);
+    }
+
+    /// A malformed header degrades to a fresh UUID (correlation never fails a request).
+    #[test]
+    fn malformed_traceparent_falls_back() {
+        let headers = headers_with("not-a-traceparent");
+        let id = resolve_trace_id(&headers);
+        assert_eq!(id.len(), 36, "UUID v4 string length, got {id}");
+        assert!(id.contains('-'), "UUID shape, got {id}");
+    }
+
+    /// The all-zero (invalid) trace id from a header falls back to a fresh UUID.
+    #[test]
+    fn all_zero_traceparent_falls_back() {
+        let headers = headers_with("00-00000000000000000000000000000000-00f067aa0ba902b7-01");
+        let id = resolve_trace_id(&headers);
+        assert!(
+            !id.starts_with("0000"),
+            "all-zero id must not survive, got {id}"
+        );
+    }
+
+    /// No `traceparent` at all ⇒ fresh UUID.
+    #[test]
+    fn absent_traceparent_falls_back() {
+        let headers = HeaderMap::new();
+        let id = resolve_trace_id(&headers);
+        assert_eq!(id.len(), 36, "UUID v4 string length, got {id}");
     }
 }

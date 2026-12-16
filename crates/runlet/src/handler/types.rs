@@ -12,10 +12,7 @@ use runlet_core::host::LogicHost;
 use runlet_core::metrics::Metrics;
 use runlet_core::partition::PartitionLimiter;
 use runlet_core::registry::ScriptRegistry;
-use runlet_core::s3::S3Config;
 use runlet_core::sys::SysConfig;
-
-use crate::config::BatchConfig;
 
 /// Shared application state for the router: the logic host, the script registry, and
 /// the concurrency bulkhead.
@@ -45,9 +42,6 @@ pub(crate) struct AppState {
     /// Shared-secret bearer token gating `/execute` — the gateway→box service credential. `None` =
     /// no in-process auth (loopback or `allow_unauthenticated`).
     pub(crate) access_token: Option<Arc<str>>,
-    /// `POST /batch` fan-out caps (item count + combined-input / total-response byte bounds). Copied
-    /// from server config; the single-`/execute` path never reads it.
-    pub(crate) batch: BatchConfig,
     /// Whether a wall-clock `TIMEOUT` is classified retryable (`true ⇒ 503`, `false ⇒ 422`). Only
     /// `TIMEOUT` reads it; `MEMORY_LIMIT`/op-cap stay non-retryable. Fed into `into_envelope`.
     pub(crate) timeout_retryable: bool,
@@ -136,7 +130,7 @@ impl ScriptSource {
 
 /// Per-request configuration sent by the caller.
 ///
-/// Only the in-engine capabilities take per-request config: `http` (`allowed_hosts`) and `s3`. The
+/// Only the in-engine capability takes per-request config: `http` (`allowed_hosts`). The
 /// request can never enable a composed capability (that is the embedder's choice), and an unknown
 /// member (e.g. a stale `io`) is ignored.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -144,9 +138,6 @@ pub(crate) struct RequestConfig {
     /// Allowed hosts for the `http` HTTP client.
     #[serde(default)]
     pub(crate) allowed_hosts: Vec<String>,
-    /// S3 presigning config (omit to disable `s3` in JS). Stays in-engine (pure `SigV4` presign).
-    #[serde(default)]
-    pub(crate) s3: Option<S3Config>,
     /// `$std` env/secrets context (omit to leave `$std.env`/`$std.secrets` empty).
     #[serde(default)]
     pub(crate) sys: Option<SysConfig>,

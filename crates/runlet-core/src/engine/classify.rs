@@ -453,7 +453,6 @@ const fn capability_message(source: ErrorSource) -> &'static str {
     match source {
         ErrorSource::Db | ErrorSource::Mongo => "database request failed",
         ErrorSource::Mail => "mail delivery failed",
-        ErrorSource::S3 => "object storage request failed",
         ErrorSource::Api => "upstream request failed",
         ErrorSource::Redis => "redis request failed",
         ErrorSource::Amq => "message broker request failed",

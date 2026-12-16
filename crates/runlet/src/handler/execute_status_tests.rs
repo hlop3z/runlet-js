@@ -49,7 +49,6 @@ fn state() -> AppState {
         metrics: Arc::new(Metrics::default()),
         bulkhead_capacity: 8,
         access_token: None,
-        batch: crate::config::BatchConfig::default(),
         timeout_retryable: true,
         retry_after_seconds: 7,
         default_currency: None,

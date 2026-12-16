@@ -5,7 +5,7 @@ A sandboxed JavaScript execution engine built in Rust. Send a JS handler functio
 Powered by QuickJS (via rquickjs), axum, and mimalloc.
 
 > 🧒 **New here?** Start with the friendly, beginner-first guide in **[`docs/`](docs/README.md)** —
-> it explains `http`, `s3`, and how to handle money/decimals in plain language.
+> it explains `http` and how to handle money/decimals in plain language.
 
 ## [Docker](https://github.com/hlop3z/runlet-js/pkgs/container/runlet-js)
 
@@ -48,8 +48,8 @@ POST /execute
 }
 ```
 
-The box ships **two in-engine built-ins** — `http` (script-controlled URL, SSRF-guarded) and `s3`
-(signing). Any other service (a database, cache, queue, mail relay, …) is reached over `$std.http`
+The box ships **one in-engine built-in** — `http` (script-controlled URL, SSRF-guarded).
+Any other service (a database, cache, queue, mail relay, object storage, …) is reached over `$std.http`
 to a co-located service you run and allowlist by `host:port` — the box holds no driver and no
 credential. Embedding `runlet-core` as a library, you can instead compile your own capability into
 your binary — see [Build your own capability](docs/03-capabilities.md), with a runnable fork-me
@@ -62,7 +62,6 @@ example at [`examples/kv-capability`](examples/kv-capability/src/main.rs)
 | `key`                  | one of   | Registered-script key (see [Registered scripts](#registered-scripts))    |
 | `context`              | no       | JSON object passed as `ctx` to the handler                               |
 | `config.allowed_hosts` | no       | Hosts the script can reach via `$std.http.*` (`["*"]` = any, `[]` = disabled). A `host:port` entry (e.g. `localhost:8000`) lifts the private-IP block for that exact target only — the production-safe way to reach a co-located service |
-| `config.s3`            | no       | S3/R2/MinIO connection for presigned URLs (in-engine; omit to disable `$std.s3.*`) |
 | `config.sys`           | no       | `$std.env` / `$std.secrets` context                                      |
 
 ### Response
@@ -85,7 +84,7 @@ example at [`examples/kv-capability`](examples/kv-capability/src/main.rs)
 ```
 
 Always `{data, error, meta}`. The handler controls `data` and `error` via the `json()`
-bridge. `meta.io` carries one entry per capability the request actually used — `http` or `s3`
+bridge. `meta.io` carries one entry per capability the request actually used — currently `http`
 — each an array of that capability's per-operation metrics;
 capabilities that made no calls are omitted (so `io` is `{}` for a pure-compute run). On a **system-generated** failure, `error` is a structured envelope —
 `{ type, source, code, message, retryable, owner, details?, debug? }` — that a client can
@@ -97,96 +96,6 @@ top-level `effects` array (`[{ kind, value }]`); it is omitted when nothing was 
 that logs via [`log.*`](#log--diagnostic-logging) gets a top-level `logs` array, likewise omitted
 when nothing was logged. An optional request field `"log_level"` (`trace`…`error`) lowers or raises
 the log floor for that one request; an unknown level is a `400 MALFORMED_REQUEST`.
-
-### Batch execution
-
-```
-POST /batch
-```
-
-Runs many **independent** executions in one round-trip — the fit for per-row ETL, webhook
-fan-out, or bulk validation, where a user-space loop inside one handler would share one
-sandbox, one wall-clock budget, and one `meta`, so a single bad row kills the whole run.
-
-```json
-{
-  "items": [
-    { "script": "function handler(ctx){ return json(ctx.n * 2, null); }", "context": { "n": 21 }, "id": "row-1" },
-    { "key": "billing/price", "context": { "sku": "abc" }, "id": "row-2" }
-  ]
-}
-```
-
-```json
-{
-  "results": [
-    { "data": 42, "error": null, "meta": { "...": "..." }, "id": "row-1" },
-    { "data": null, "error": { "code": "..." }, "meta": { "...": "..." }, "id": "row-2" }
-  ],
-  "meta": { "items": 2, "ok": 1, "failed": 1, "duration_ms": 3, "trace_id": "..." }
-}
-```
-
-Each item is the same body shape as `/execute` (`script` **xor** `key`, optional `context`
-/ `config`) plus an optional client `id` echoed on its result for subset-retry. The
-contract:
-
-- **Independent, no atomicity.** Items don't share state, aren't ordered during execution,
-  and egress side effects are never rolled back. `results` preserves *request* order; there
-  is no `sequential` mode — an ordered multi-step flow belongs in one script.
-- **Partial failure is normal.** An admitted batch returns **HTTP 200**; a per-item failure
-  lands in `results[i].error` and is counted in `meta.failed`. Only batch-level rejections
-  (auth, malformed body, or the caps below) use a non-200 `{data, error, meta}` response.
-- **Per item, not per batch.** Each item passes the same validation and admission as a single
-  request, and its `meta` carries the same usage figures. A batch is N requests in cost, never a
-  way to slip an oversize item past a per-request gate. Batch items do not return `logs`.
-- **Bounded.** `batch.max_items` and `batch.max_input_bytes` bound the request (oversize ⇒
-  `400`); `batch.max_response_bytes` bounds the response — an item that would exceed it is
-  truncated to a `BATCH_RESPONSE_TRUNCATED` error envelope rather than buffered. A single
-  batch can occupy at most its partition's fair share of the runtime pool; the rest queue.
-
-#### Lifecycle: `before` / `shared` / `after`
-
-Two AI-era shapes need work *around* the fan-out, not inside it: a **shared expensive fetch**
-every item needs (an LLM/embedding/rerank call, a rubric, a schema) and a **cross-item reduce**
-(an eval accuracy report, a best-of-N vote, a structured-output validation summary). Three
-optional fields add a one-time setup phase and a reduce phase — coordination by *phasing*, not
-locking, so items stay pure and nothing waits on anything:
-
-```json
-{
-  "before": { "script": "function handler(){ return json({ rubric: fetchRubric() }, null); }" },
-  "shared": { "model": "grader-v2" },
-  "items":  [ { "script": "...", "context": { "answer": "..." } } ],
-  "after":  { "script": "function handler(ctx){ return json(scoreAll(ctx.results), null); }" }
-}
-```
-
-```json
-{
-  "results": [ { "data": "...", "error": null, "meta": {}, "id": null } ],
-  "summary": { "accuracy": 0.92 },
-  "meta": { "items": 1, "ok": 1, "failed": 0, "duration_ms": 7, "trace_id": "..." }
-}
-```
-
-- **`before` runs once, alone, before any item.** Its returned `data`, merged over the `shared`
-  seed object (with `before` winning key collisions), becomes an **immutable shared context**.
-- **Items read it read-only as `ctx.shared`.** Each item parses its own copy, so a write by one
-  item is never visible to another — the fetch happens once, the value is shared N times.
-- **`after` runs once, alone, after all items complete.** It receives the full per-item
-  envelopes as `ctx.results` (so a reducer can read each item's `data`/`error`); its returned
-  `data` becomes the top-level **`summary`**.
-- **`before` is a barrier; `after` is best-effort.** A `before` failure aborts the whole batch
-  non-200 with no item run. An `after` failure keeps the **HTTP 200** with `results` intact and
-  reports the classified error as a top-level **`summary_error`** — a failed reducer never
-  discards the successfully-mapped rows.
-- **`before`/`after` are full invocations.** They pass the same per-invocation gates an item
-  does (size, admission, capability profile) and count as their own invocations, but they do **not** count against `batch.max_items`. The shared context is bounded
-  by `batch.max_shared_bytes` (default `4mb`); an over-cap shared context aborts as a `before`
-  barrier.
-- **Fully backward compatible.** A batch body with no `before`/`shared`/`after` behaves exactly
-  as before and its response carries no `summary`/`summary_error`.
 
 ### Registered scripts
 
@@ -237,7 +146,7 @@ the output in. Authoring how-to: [`docs/modules.md`](docs/modules.md); design no
 
 ### Operational endpoints
 
-Besides `POST /execute` (and its fan-out sibling `POST /batch`), the server exposes two
+Besides `POST /execute`, the server exposes two
 unauthenticated read-only endpoints for liveness and scraping:
 
 ```
@@ -257,7 +166,7 @@ flapping database without parsing logs:
 | `runlet_bulkhead_permits_available`     | gauge     | —                                                                                                                            | Free global bulkhead permits right now.                                         |
 | `runlet_bulkhead_permits_total`         | gauge     | —                                                                                                                            | Configured global bulkhead capacity.                                            |
 | `runlet_execution_duration_seconds`     | histogram | `le`                                                                                                                         | Execution wall-clock latency (`_bucket`/`_sum`/`_count`; executions that ran).  |
-| `runlet_capability_op_duration_seconds` | histogram | `capability` (`db`/`mongo`/`http`/`mail`/`s3`/`redis`/`amq`/`auth`), `le`                                                            | Per-capability op latency — which downstream is slow, not just total exec time. |
+| `runlet_capability_op_duration_seconds` | histogram | `capability` (`http`), `le`                                                                                | Per-capability op latency — which downstream is slow, not just total exec time. |
 
 ## JS API
 
@@ -407,147 +316,11 @@ function handler(ctx) {
 ```
 
 A named `host:port` entry is the one target that bypasses the private-IP block (no `debug`
-needed); every other `http` guard still applies. Embedding `runlet-core` as a library, you can
-instead compile a driver into your own binary as a `CapabilityDef` — see
+needed); every other `http` guard still applies. Object storage (presigned uploads/downloads,
+usage counts) follows the same pattern — run a small presign/transfer service next to the box
+that holds the store credentials, or compile your own capability. Embedding `runlet-core` as a
+library, you can instead compile a driver into your own binary as a `CapabilityDef` — see
 [`docs/03-capabilities.md`](docs/03-capabilities.md).
-
-### $std.s3.upload_url / $std.s3.download_url / $std.s3.upload_form / $std.s3.sign_url
-
-Presigned-URL generator for direct browser uploads/downloads (requires `config.s3`):
-
-```js
-function handler(ctx) {
-  // Sign a URL the browser uses to PUT the file straight to the bucket.
-  var put = $std.s3.upload_url({ key: "uploads/" + ctx.filename, expires: 300 });
-  // put = { url: "https://...&X-Amz-Signature=...", method: "PUT", expires: 300 }
-
-  // Sign a short-lived download link.
-  var get = $std.s3.download_url({ key: "uploads/" + ctx.filename });
-
-  // $std.s3.sign_url({ method, key, expires }) is the general form (PUT/GET/HEAD/DELETE).
-  return json({ upload: put.url, download: get.url }, null);
-}
-```
-
-The server **never connects** to the object store — signing is pure AWS SigV4 crypto.
-The signed URL goes back to the script, which hands it to the frontend; the browser
-does the actual transfer. `expires` is in seconds (clamped to `[1, max_expires]`,
-default 15 min, SigV4 max 7 days).
-
-**SSRF-guarded like `http`:** the `endpoint` must use the `http`/`https` scheme
-(no `file://`), and its host is checked against the same private/internal-IP blocklist
-([`src/ssrf.rs`](src/ssrf.rs)) — `localhost`, `127.0.0.1`, `10.x`, `192.168.x`,
-link-local, etc. are **rejected** (one DNS lookup resolves hostnames). So a presigned
-URL can only ever target a **publicly reachable** object store, never a local or
-internal one. The sandboxed script cannot set `endpoint`; only operator config can.
-
-> ⚠️ Because of the guard, a `MinIO`/S3 instance on `localhost` or a private LAN is
-> **blocked** — point `s3` at a public endpoint (AWS S3, Cloudflare R2, or `MinIO`
-> exposed on a public address). For local development, set top-level `"debug": true` in
-> the server config to relax this (see [Configuration](#configuration)); never in production.
-
-`config.s3` (trusted, caller-supplied in the request — the sandboxed script can never
-set the endpoint). Works with any SigV4 store — AWS S3, Cloudflare R2,
-MinIO, Backblaze B2, DigitalOcean Spaces:
-
-```json
-{
-  "endpoint": "https://ACCOUNT.r2.cloudflarestorage.com",
-  "region": "auto",
-  "bucket": "uploads",
-  "access_key": "AKID...",
-  "secret_key": "SECRET...",
-  "path_style": false,
-  "expires": 900,
-  "max_expires": 604800,
-  "max_upload_size": "25mb"
-}
-```
-
-| Field             | Default    | Description                                                           |
-| ----------------- | ---------- | --------------------------------------------------------------------- |
-| `endpoint`        | (required) | Public store URL incl. scheme (`https://s3.us-east-1.amazonaws.com`)  |
-| `region`          | (required) | SigV4 region scope (`us-east-1`; R2 uses `auto`)                      |
-| `bucket`          | (required) | Bucket name                                                           |
-| `access_key`      | (required) | Access key id                                                         |
-| `secret_key`      | (required) | Secret access key                                                     |
-| `path_style`      | `false`    | `true` = `host/bucket/key` (MinIO); `false` = `bucket.host/key` (AWS) |
-| `expires`         | `900`      | Default link lifetime in seconds                                      |
-| `max_expires`     | `604800`   | Hard cap on link lifetime (SigV4 max, 7 days)                         |
-| `max_upload_size` | (unset)    | **`upload_form` only** — max object bytes, human-readable (`"25mb"`)  |
-| `allow_delete`    | `false`    | Enable `$std.s3.delete` + presigning `DELETE` URLs (destructive — opt-in)  |
-
-#### $std.s3.upload_form — size-enforced browser uploads
-
-`upload_url` does not cap the body size. `upload_form` returns a **POST policy** whose
-`content-length-range` the object store **enforces** — it rejects an upload larger than
-`config.s3.max_upload_size`. The cap is **operator-config only**; the script supplies just
-the `key` and can never set or raise the size (it cannot read it from `ctx`). This is the
-primitive for storage quotas.
-
-```js
-function handler(ctx) {
-  // max size comes from config.s3.max_upload_size — NOT from ctx.
-  var up = $std.s3.upload_form({
-    key: "customers/" + ctx.id + "/" + ctx.filename,
-    expires: 300,
-  });
-  // up = { url, fields: { key, "X-Amz-Algorithm", "X-Amz-Credential",
-  //                       "X-Amz-Date", "Policy", "X-Amz-Signature" },
-  //        max_bytes: 26214400, expires: 300 }
-  return json(up, null);
-}
-```
-
-Frontend (`multipart/form-data`, the `file` field MUST be last):
-
-```js
-const form = new FormData();
-Object.entries(up.fields).forEach(([k, v]) => form.append(k, v));
-form.append("file", file);
-await fetch(up.url, { method: "POST", body: form }); // 204 ok · 400 if > max_bytes
-```
-
-`config.s3.max_upload_size` is required for `upload_form` (human-readable like
-`"25mb"`/`"50gb"`, or bytes). Without it, `upload_form` errors.
-
-#### $std.s3.usage — total bytes/objects under a prefix
-
-```js
-function handler(ctx) {
-  var u = $std.s3.usage({ prefix: "user-a/" }); // omit prefix → whole bucket
-  // u = { prefix: "user-a/", bytes: 5242880, objects: 137 }
-  return json(u, null);
-}
-```
-
-The **only** `s3` op that connects to the store: it signs and sends a `ListObjectsV2`
-(`GET /?list-type=2&prefix=…`), pages through `NextContinuationToken`, and sums each
-object's `<Size>`. Trusted/operator-config model like `db`/`mail`, but the endpoint host
-still goes through the [`ssrf`](src/ssrf.rs) guard ([`resolve_host`](src/s3.rs)); the
-list client follows **no redirects**. S3 has no native folder-size API — a prefix is just
-a key namespace — so a full scan is the only exact total. Each 1000-key page counts as one
-op against `max_ops`, so an oversized prefix fails with the op-limit error instead of
-running unbounded; for very large prefixes maintain your own counter (via `db`) and use
-`usage` to reconcile. `bytes`/`objects` are returned as JSON numbers (exact below 2⁵³).
-
-#### $std.s3.delete — remove an object (opt-in)
-
-```js
-function handler(ctx) {
-  var d = $std.s3.delete({ key: "customers/" + ctx.id + "/photo.jpg" });
-  // d = { key: "customers/1/photo.jpg", deleted: true }
-  return json(d, null);
-}
-```
-
-Like `usage`, this **connects to the store** (trusted/operator-config, SSRF-guarded host).
-It signs and sends a short-lived `DELETE /{bucket}/{key}`. S3 delete is **idempotent** — a
-missing key still returns `deleted: true` (HTTP 204). Because deletion is destructive, it
-is **gated behind `config.s3.allow_delete`** (default `false`): even with `s3` otherwise
-configured, `$std.s3.delete(...)` — and presigning a `DELETE` URL via `$std.s3.sign_url({ method:
-"DELETE" })` — throws unless the operator sets `allow_delete: true`. Counts as one op
-against `max_ops`.
 
 ### $std — runtime stdlib (crypto, env, secrets)
 
@@ -786,7 +559,7 @@ Optional `config.json` in the working directory. All fields have defaults:
 
 | Field                          | Default       | Description                                                                                                                                                                                                                                                                                                                     |
 | ------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `debug`                        | `false`       | **Dev only.** Relaxes the SSRF private-IP block for `s3`/`http` so localhost/LAN targets (e.g. MinIO) work. Never enable in production.                                                                                                                                                                                          |
+| `debug`                        | `false`       | **Dev only.** Relaxes the SSRF private-IP block for `http` so localhost/LAN targets work. Never enable in production.                                                                                                                                                                                          |
 | `error_debug`                  | `false`       | Include `error.debug` (stack traces + raw driver causes) in system-error responses. **Off by default** (secure by default) — the raw cause can carry internal hostnames/driver detail. `meta.trace_id` is always present and the raw cause is always logged server-side, so support can correlate without it.                    |
 | `server.host` / `server.port`  | `127.0.0.1` / `3000` | Bind address and port.                                                                                                                                                                                                                                                                                                   |
 | `memory_limit`                 | `"32mb"`      | Max JS heap per execution                                                                                                                                                                                                                                                                                                       |
@@ -797,7 +570,7 @@ Optional `config.json` in the working directory. All fields have defaults:
 | `max_context_size`             | `0` (auto)    | Max context JSON size. `0` auto-derives `memory_limit / 8`; explicit values are capped at `memory_limit / 4` (boot fails if exceeded).                                                                                                                                                                                          |
 | `max_ops`                      | `1500`        | Max HTTP + DB operations per execution                                                                                                                                                                                                                                                                                          |
 | `max_output_size`              | `0` (off)     | Max bytes of JSON the handler may return (`0` = bounded only by `memory_limit`). Over the cap fails `422 OUTPUT_TOO_LARGE`. Set in untrusted-script deployments.                                                                                                                                                                |
-| `max_concurrent_executions`    | `0` (auto)    | Bulkhead: max in-flight executions. `0` auto-derives `pool_size × 16`. Excess load fast-fails `OVERLOADED` (`503` + `Retry-After`, never `429`). Tune to your DB/PgBouncer connection budget.                                                                                                                                   |
+| `max_concurrent_executions`    | `0` (auto)    | Bulkhead: max in-flight executions. `0` auto-derives `pool_size × 16`. Excess load fast-fails `OVERLOADED` (`503` + `Retry-After`, never `429`). Tune to your downstream connection budget.                                                                                                                                   |
 | `max_concurrent_per_partition` | `0` (off)     | Per-partition fairness (per-pod backstop): max concurrent executions per `X-Partition-Key` (or `partition` field). `0` = off. A key over its share fast-fails `PARTITION_OVERLOADED` (`503`, never `429`) even when global capacity remains, so one noisy key can't monopolize a pod. Not a global guarantee — the gateway owns global fairness. |
 | `partition_buckets`            | `0` (256)     | Hashed partition buckets (used only when `max_concurrent_per_partition > 0`). More buckets = fewer key collisions.                                                                                                                                                                                                              |
 | `allow_wildcard_hosts`         | `false`       | Honor `allowed_hosts: ["*"]` (removes the host allowlist, leaving only the private-IP filter). Off by default: a `*` matches nothing. Never honored while `debug` is on.                                                                                                                                                        |
@@ -806,7 +579,6 @@ Optional `config.json` in the working directory. All fields have defaults:
 | `access_token`                 | _(unset)_     | Shared-secret bearer token gating `/execute` (constant-time compared); `/health` and `/metrics` stay open. Required on a non-loopback bind unless `allow_unauthenticated` is set.                                                                                                                                               |
 | `assert_network_isolation`     | `false`       | Operator assertion that the bind is reachable only through the gateway. Required to run an SSRF relaxation (`debug`, `engine.allow_wildcard_hosts`) on a non-loopback bind. |
 | `allow_unauthenticated`        | `false`       | Explicit opt-out: allow a non-loopback bind with no `access_token` (auth terminated upstream). Without it, an exposed tokenless bind **refuses to start** (fail-closed).                                                                                                                                                        |
-| `telemetry`                    | _(off)_       | Tracing/logging: `{ otlp_endpoint, sample_ratio, service_name }`. No `otlp_endpoint` (default) = structured JSON logs only, no OTLP export.                                                                                                                                                                                     |
 | `timeout_retryable`            | `true`        | Whether a wall-clock `TIMEOUT` is classified retryable (`true ⇒ 503` retry, `false ⇒ 422` park). The box can't tell a slow dependency from a slow algorithm — flip it `false` for compute-heavy deterministic workloads. Governs **only** `TIMEOUT`; `MEMORY_LIMIT`/op-cap stay non-retryable (`422`) regardless.                |
 | `retry_after_seconds`          | `1`           | Seconds advertised in the `Retry-After` header on a retryable `503`/`500` (capacity, quota, dependency outage, retryable timeout). The status says "retry", this bounds the backoff.                                                                                                                                            |
 
@@ -830,7 +602,7 @@ Every execution runs in an isolated QuickJS context with:
 ## Testing
 
 ```sh
-# Start backing services (PostgreSQL, PgBouncer, CockroachDB, local httpbin, …)
+# Start backing services (local httpbin)
 docker compose up -d
 
 # Run the test suite (starts the server itself if one isn't running)
@@ -850,7 +622,6 @@ HTTP request
         -> fresh Context per request
           -> inject json() bridge
           -> inject $std.http.* (if allowed_hosts)
-          -> inject $std.s3.* (if config.s3)
           -> eval user script
           -> remove eval/Proxy
           -> call handler(context)

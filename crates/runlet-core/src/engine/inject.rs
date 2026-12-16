@@ -2,8 +2,8 @@
 //!
 //! Populates the sandbox before the user script evals: the `$std` namespace and its lazy value-util
 //! accessors (`decimal`/`money`/`datetime`/`text`/`list`/`dict`/`template`/`check`, built on first
-//! access), the `json()` bridge + shared FFI primitives, and the enumerated in-engine capabilities
-//! (`http`/`s3`). The projection/freeze epilogues and the determinism prune of ambient authorities
+//! access), the `json()` bridge + shared FFI primitives, and the enumerated in-engine capability
+//! (`http`). The projection/freeze epilogues and the determinism prune of ambient authorities
 //! are wired here (the prune is folded into the lazy builder so an untouched member is never built).
 
 use std::error::Error as StdError;
@@ -15,15 +15,11 @@ use super::classify::eval_surface_bytecode;
 
 #[cfg(feature = "http")]
 use crate::http::{self, HttpMetric};
-#[cfg(feature = "s3")]
-use crate::s3;
-#[cfg(feature = "s3")]
-use crate::s3::S3Metric;
-#[cfg(any(feature = "http", feature = "s3"))]
+#[cfg(feature = "http")]
 use crate::sandbox::Collector;
 use crate::{check, collections, datetime, decimal, money, sys, template, text};
 
-#[cfg(feature = "_io")]
+#[cfg(feature = "http")]
 use super::types::EngineError;
 use super::types::{ExecParams, Profile};
 
@@ -53,7 +49,8 @@ const JSON_BRIDGE: &str = include_str!("../js/bridge.js");
 
 /// Shared FFI primitives (`__ffi.unwrap`, the `__runlet` tagged-error contract) — loaded from
 /// `src/js/ffi.js` at compile time. Injected unconditionally with the bridge so it is present for
-/// both egress surfaces (`io.js` and the `s3` bypass), which are gated independently.
+/// the egress mux wrapper (`io.js`), which is gated independently of the in-engine `http`
+/// capability.
 const FFI_PRIMITIVES: &str = include_str!("../js/ffi.js");
 
 /// Precompiled `QuickJS` module bytecode for the injected framework surface — the always-parsed
@@ -209,8 +206,8 @@ pub(super) fn freeze_std(
 }
 
 /// Injects the always-present JS primitives: the `json(data, error)` bridge and the shared
-/// `__ffi` FFI unwrap (both egress wrappers depend on `__ffi`, which is why it lands here rather
-/// than in the independently-gated `io`/`s3` injection paths).
+/// `__ffi` FFI unwrap (the egress mux wrapper depends on `__ffi`, which is why it lands here rather
+/// than in the independently-gated `io`/`http` injection paths).
 pub(super) fn inject_bridge(
     qctx: &Ctx<'_>,
     surface: Option<&PrecompiledSurface>,
@@ -365,19 +362,18 @@ fn shadow_src(members: &[&str], body: &str) -> String {
     )
 }
 
-/// Injects the in-engine capabilities `http`/`s3` (subject to the profile).
+/// Injects the in-engine capability `http` (subject to the profile).
 ///
-/// These are the enumerated mux-bypass surface (D9): they carry their own in-engine code
-/// (`http`'s SSRF-guarded client, `s3`'s `SigV4` signing) rather than routing through the egress
-/// mux, and each returns a metric collector captured into the `*_collector` slots. The
+/// This is the enumerated mux-bypass surface (D9): it carries its own in-engine code
+/// (`http`'s SSRF-guarded client) rather than routing through the egress
+/// mux, and returns a metric collector captured into the `http_collector` slot. The
 /// driver-backed capabilities inject their JS wrappers through the capability registry
 /// (`inject_registry`), not here.
-#[cfg(feature = "_io")]
+#[cfg(feature = "http")]
 pub(super) fn inject_apis(
     qctx: &Ctx<'_>,
     params: &ExecParams<'_>,
-    #[cfg(feature = "http")] http_collector: &mut Option<Collector<HttpMetric>>,
-    #[cfg(feature = "s3")] s3_collector: &mut Option<Collector<S3Metric>>,
+    http_collector: &mut Option<Collector<HttpMetric>>,
 ) -> Result<(), EngineError> {
     // Profile enforcement: the deterministic tier gets **no** I/O capability, regardless of
     // what configs an `Invocation` carries — the boundary is enforced here, not trusted to
@@ -385,7 +381,6 @@ pub(super) fn inject_apis(
     if params.profile != Profile::Full {
         return Ok(());
     }
-    #[cfg(feature = "http")]
     if !params.allowed_hosts.is_empty() {
         *http_collector = Some(
             http::inject_http(
@@ -396,13 +391,6 @@ pub(super) fn inject_apis(
                 params.wildcard_hosts_allowed,
             )
             .map_err(EngineError::internal)?,
-        );
-    }
-    #[cfg(feature = "s3")]
-    if let Some(s3_cfg) = params.s3_config {
-        *s3_collector = Some(
-            s3::inject_s3(qctx, s3_cfg, params.max_ops, params.allow_private_targets)
-                .map_err(EngineError::internal)?,
         );
     }
     Ok(())

@@ -8,8 +8,8 @@ CONFIG_FILE="tests/$DIR/secrets.json"
 
 # Include the per-test config block only if the test dir provides one.
 # Capabilities are opt-in: the global is injected only when its config is
-# present, so a missing secrets.json => `$std.http`/`$std.s3` is undefined.
-# `http` (allowed_hosts), `s3`, and `sys` take request-side config, which is
+# present, so a missing secrets.json => `$std.http` is undefined.
+# `http` (allowed_hosts) and `sys` take request-side config, which is
 # why this file can hold secrets and stays gitignored.
 if [ -f "$CONFIG_FILE" ]; then
   CONFIG_JSON="$(cat "$CONFIG_FILE")"

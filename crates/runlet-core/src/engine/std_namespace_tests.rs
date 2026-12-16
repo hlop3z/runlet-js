@@ -70,13 +70,13 @@ fn exposed_globals_are_identity_equal() {
 fn former_bare_globals_are_absent() {
     let out = run_script(
         "function handler() { return json( \
-               ['money','Decimal','datetime','text','list','dict','io','http','s3'] \
+               ['money','Decimal','datetime','text','list','dict','io','http'] \
                  .map(function (k) { return typeof globalThis[k]; })); }",
     );
-    // Nine `"undefined"` entries — no former bare util global survives.
+    // Eight `"undefined"` entries — no former bare util global survives.
     assert_eq!(
         out.matches("undefined").count(),
-        9,
+        8,
         "no former bare util global is defined: {out}"
     );
 }
