@@ -12,7 +12,7 @@ this page is the "what to actually set, and why" synthesis.
 ## First run (Docker)
 
 `/execute` runs caller-supplied code, so the box **fails closed** on an exposed bind with no
-auth gate — a bare `docker run ... <image>` refuses to start *by design* (a clear error tells
+auth gate — a bare `docker run ... <image>` refuses to start _by design_ (a clear error tells
 you why). Supply the gate at run time via the environment; no secret is ever baked into the
 image:
 
@@ -56,7 +56,7 @@ These are the difference between "internal demo" and "safe to point traffic at."
   secret; requests must send `Authorization: Bearer <token>`, constant-time compared) or
   explicitly set `allow_unauthenticated: true` to assert auth is terminated upstream
   (gateway/mesh). `/health` and `/metrics` stay open for probes/scrape. This is defense in
-  depth *behind* the gateway, not a replacement for it.
+  depth _behind_ the gateway, not a replacement for it.
 - **`debug: false`.** `debug: true` relaxes the SSRF private-IP block so `http` can reach
   localhost/LAN targets — it exists for local testing only. In production it would let a
   script-controlled URL reach your internal network. The default is already `false`; just
@@ -78,22 +78,22 @@ The full model is [resilience.md](design/resilience.md). The box owns the reques
 (bulkhead, wall-clock, fairness — its `engine` block). Database-side timeouts and connect
 breakers belong to whatever service you put behind `http` (§5):
 
-| Knob                                                 | Tier | What it does                                                                                                | Production guidance                                                                                                                                                                                                                                            |
-| ---------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `max_concurrent_executions` (box)                    | 1    | Bulkhead: caps concurrent executions; excess fast-fails `503 OVERLOADED`.                                   | **Set it explicitly.** The default (auto = cores × 16) is high; size it to what your downstream services can absorb. |
-| `timeout_ms` (box)                                   | 2    | Wall-clock execution budget; also bounds every outbound `http` call.                                        | The robust backstop for a hung downstream. Keep it tight (a few seconds) — it bounds how long a single request can pin a blocking thread. |
-| `max_concurrent_per_partition` / `partition_buckets` (box) | 5 | Per-`X-Partition-Key` concurrency cap — a noisy key fast-fails `503 PARTITION_OVERLOADED` on its own share. | Optional per-pod backstop. **Global** per-tenant fairness is the gateway's job (see §6). `0` = off.                                                                                                                                                            |
+| Knob                                                       | Tier | What it does                                                                                                | Production guidance                                                                                                                       |
+| ---------------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_concurrent_executions` (box)                          | 1    | Bulkhead: caps concurrent executions; excess fast-fails `503 OVERLOADED`.                                   | **Set it explicitly.** The default (auto = cores × 16) is high; size it to what your downstream services can absorb.                      |
+| `timeout_ms` (box)                                         | 2    | Wall-clock execution budget; also bounds every outbound `http` call.                                        | The robust backstop for a hung downstream. Keep it tight (a few seconds) — it bounds how long a single request can pin a blocking thread. |
+| `max_concurrent_per_partition` / `partition_buckets` (box) | 5    | Per-`X-Partition-Key` concurrency cap — a noisy key fast-fails `503 PARTITION_OVERLOADED` on its own share. | Optional per-pod backstop. **Global** per-tenant fairness is the gateway's job (see §6). `0` = off.                                       |
 
 ## 3. Sizing the sandbox
 
-| Knob                                   | Meaning                                                         | Notes                                                                                                                                                                                                                                        |
-| -------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pool_size`                            | Number of pre-warmed runtimes.                                  | `0` = auto (CPU cores). One runtime ≈ one in-flight execution; the bulkhead bounds concurrency above this.                                                                                                                                   |
-| `memory_limit`                         | Per-execution heap cap.                                         | Human sizes (`"32mb"`). A fat handler/module eats its own request's budget.                                                                                                                                                                  |
-| `max_stack_size`                       | Per-execution stack cap.                                        | Guards runaway recursion.                                                                                                                                                                                                                    |
-| `max_script_size` / `max_context_size` | Max bytes for the script and the context payload.               | Validated before execution. `max_context_size` left at `0` auto-derives to `memory_limit / 8`; an explicit value is **capped at `memory_limit / 4`** (the ~4× JSON-parse heap cost), so a max-size context always parses instead of OOM-ing. |
+| Knob                                   | Meaning                                                    | Notes                                                                                                                                                                                                                                        |
+| -------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pool_size`                            | Number of pre-warmed runtimes.                             | `0` = auto (CPU cores). One runtime ≈ one in-flight execution; the bulkhead bounds concurrency above this.                                                                                                                                   |
+| `memory_limit`                         | Per-execution heap cap.                                    | Human sizes (`"32mb"`). A fat handler/module eats its own request's budget.                                                                                                                                                                  |
+| `max_stack_size`                       | Per-execution stack cap.                                   | Guards runaway recursion.                                                                                                                                                                                                                    |
+| `max_script_size` / `max_context_size` | Max bytes for the script and the context payload.          | Validated before execution. `max_context_size` left at `0` auto-derives to `memory_limit / 8`; an explicit value is **capped at `memory_limit / 4`** (the ~4× JSON-parse heap cost), so a max-size context always parses instead of OOM-ing. |
 | `max_ops`                              | Cap on total external operations (`http`/…) per execution. | Bounds a handler's downstream fan-out.                                                                                                                                                                                                       |
-| `max_output_size`                      | Max bytes of JSON the handler may return.                       | `0` = off (bounded by `memory_limit`). Set it for untrusted scripts so one handler can't return a `memory_limit`-sized blob; over-cap fails `OUTPUT_TOO_LARGE` (422).                                                                         |
+| `max_output_size`                      | Max bytes of JSON the handler may return.                  | `0` = off (bounded by `memory_limit`). Set it for untrusted scripts so one handler can't return a `memory_limit`-sized blob; over-cap fails `OUTPUT_TOO_LARGE` (422).                                                                        |
 
 Sizes accept human-readable byte strings (`"32mb"`, `"1mb"`). The body limit is derived from
 `max_script_size + max_context_size`.
@@ -210,8 +210,8 @@ does, so terminate TLS in front of runlet and don't log request bodies.
 
 Scrape `GET /metrics` (Prometheus text, no client library). The series and suggested alerts:
 
-| Metric                                             | Alert on                                                                             |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Metric                                              | Alert on                                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `runlet_executions_total{outcome}`                  | A rising `internal_error` / `timeout` / `capability_error` rate.                     |
 | `runlet_overload_total{scope}`                      | Sustained `global` shedding (under-provisioned) or `partition` shedding (a hot key). |
 | `runlet_bulkhead_permits_available` / `_total`      | Available trending toward 0 = at capacity (scale).                                   |

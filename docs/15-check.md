@@ -2,7 +2,7 @@
 
 Some numbers have a secret last digit that proves the rest were typed correctly — a **check
 digit**. Credit cards, shop barcodes, and bank codes all use one. `$std.check` does that math
-for you, so you can catch a typo *before* you send it anywhere.
+for you, so you can catch a typo _before_ you send it anywhere.
 
 It's **always on** — no setup.
 
@@ -31,9 +31,9 @@ Validates the **Luhn** check digit (the one credit/debit cards and IMEI phone ID
 and hyphens are fine — they're ignored.
 
 ```js
-$std.check("4111111111111111").luhn();       // true
-$std.check("4111 1111 1111 1111").luhn();     // true (spaces are OK)
-$std.check("4111111111111112").luhn();        // false (typo in the last digit)
+$std.check("4111111111111111").luhn(); // true
+$std.check("4111 1111 1111 1111").luhn(); // true (spaces are OK)
+$std.check("4111111111111112").luhn(); // false (typo in the last digit)
 ```
 
 ### `gtin()` — shop barcodes
@@ -42,9 +42,9 @@ Validates the **GS1** check digit on a product barcode: UPC-A (12 digits), EAN-1
 (8), or GTIN-14 (14). Digits only.
 
 ```js
-$std.check("4006381333931").gtin();   // true  (EAN-13)
-$std.check("036000291452").gtin();    // true  (UPC-A)
-$std.check("12345").gtin();           // false (not a real barcode length)
+$std.check("4006381333931").gtin(); // true  (EAN-13)
+$std.check("036000291452").gtin(); // true  (UPC-A)
+$std.check("12345").gtin(); // false (not a real barcode length)
 ```
 
 ### `iso7064("mod_97_10")` — bank-code style checks
@@ -57,8 +57,8 @@ digits) to the **end**, then check the rest:
 
 ```js
 const iban = "GB82WEST12345698765432";
-const rearranged = iban.slice(4) + iban.slice(0, 4);   // "WEST12345698765432GB82"
-$std.check(rearranged).iso7064("mod_97_10");           // true
+const rearranged = iban.slice(4) + iban.slice(0, 4); // "WEST12345698765432GB82"
+$std.check(rearranged).iso7064("mod_97_10"); // true
 ```
 
 `check` does **not** know about countries or IBAN rules on its own — that's on purpose. You do
@@ -77,13 +77,13 @@ if ($std.check(ctx.card).luhn()) {
 }
 ```
 
-## What `check` will *not* do 🚫
+## What `check` will _not_ do 🚫
 
 To stay simple and correct forever, `check` sticks to worldwide standards that never change. It
 **does not** validate things that depend on ever-changing country lists or rulebooks:
 
 - No `iban` / `bic` / `vat` "is this a valid code for this country" check — country rules change.
-  (For an IBAN's *math*, use the `iso7064` step above.)
+  (For an IBAN's _math_, use the `iso7064` step above.)
 - No `isbn` / `issn` book/magazine codes.
 
 If you need one of those, do the check with the real service that owns the up-to-date list.

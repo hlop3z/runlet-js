@@ -30,7 +30,7 @@ function handler(ctx) {
 
 An explicit `host:port` entry is the one production-safe way to reach a local address — it lifts
 the private-IP block **for that exact target only**. (The blanket `debug` switch also lifts it, but
-for *everything* — keep that for local development, never production.) Every other guard still
+for _everything_ — keep that for local development, never production.) Every other guard still
 applies: the host must be allowlisted, redirects are re-checked, and the whole run is bounded by
 `timeout_ms`.
 
@@ -66,7 +66,7 @@ A capability is really just **four pieces that have to agree**:
        └──── "Ada" ─────────┴──── {value:"Ada"} ─┴───── {"value":"Ada"} ┘
 ```
 
-The magic is the **action token**: `'get'` / `'set'` is the *same* `snake_case` word in the JS
+The magic is the **action token**: `'get'` / `'set'` is the _same_ `snake_case` word in the JS
 wrapper and in the backend's `match`. If they don't match, the call can't route.
 
 ```

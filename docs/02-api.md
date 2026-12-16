@@ -25,8 +25,8 @@ If your script tries a website that isn't on the list, the robot says no. 🚫
 
 ## The five ways to call
 
-| Call                            | When you use it          |
-| ------------------------------- | ------------------------ |
+| Call                                  | When you use it          |
+| ------------------------------------- | ------------------------ |
 | `$std.http.get(url, params, headers)` | Ask for something / read |
 | `$std.http.post(url, body, headers)`  | Create something new     |
 | `$std.http.put(url, body, headers)`   | Replace something        |
@@ -56,7 +56,9 @@ The `{ page: 1 }` becomes `?page=1` on the end of the web address.
 
 ```js
 function handler(ctx) {
-  var created = $std.http.post("https://api.example.com/users", { name: ctx.name });
+  var created = $std.http.post("https://api.example.com/users", {
+    name: ctx.name,
+  });
   return json(created.data, null);
 }
 ```
@@ -82,14 +84,14 @@ function handler(ctx) {
 
 `http` can only reach **`http://` and `https://`** addresses. Anything else — `file://`,
 `gopher://`, `ftp://`, `data:` — is turned away before the robot even dials, and a website
-that tries to *bounce* you to one of those (a redirect) is not followed either. The same
+that tries to _bounce_ you to one of those (a redirect) is not followed either. The same
 door is checked on every hop, so there's no sneaking through a redirect.
 
 It also refuses to visit private/internal addresses (your own network, `localhost`, cloud
 metadata) — even ones written in a tricky way (`2130706433`, `0x7f000001`, `127.1`) or
 hidden inside an IPv6 wrapper — and it locks onto the exact address it checked, so a website
 can't say one thing and connect somewhere else. This guard is built into the framework: any
-capability a developer marks *script-controlled* gets it automatically, for free.
+capability a developer marks _script-controlled_ gets it automatically, for free.
 
 > For operators: the in-engine guard is a strong first line, but the recommended second,
 > independent line is **network-layer egress control** (a firewalled netns or egress proxy)

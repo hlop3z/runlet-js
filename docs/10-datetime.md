@@ -13,11 +13,11 @@ just like `$` (money) and `Decimal`.
 
 ```js
 var d = $std.datetime.parse("2026-07-10T13:30:00Z"); // an ISO / RFC 3339 moment
-var day = $std.datetime.parse("2026-07-10");          // just a day works too (becomes midnight UTC)
-var ms = $std.datetime.parse(1783690200000);          // or epoch milliseconds
-var now = $std.datetime.now();                         // right now (UTC)
+var day = $std.datetime.parse("2026-07-10"); // just a day works too (becomes midnight UTC)
+var ms = $std.datetime.parse(1783690200000); // or epoch milliseconds
+var now = $std.datetime.now(); // right now (UTC)
 var built = $std.datetime.from({ year: 2026, month: 7, day: 10 }); // from parts
-$std.datetime("2026-07-10T13:30:00Z");                // calling $std.datetime(x) is the same as .parse(x)
+$std.datetime("2026-07-10T13:30:00Z"); // calling $std.datetime(x) is the same as .parse(x)
 ```
 
 `parse` understands ISO 8601 / RFC 3339 (with or without a timezone), a plain `YYYY-MM-DD`,
@@ -36,7 +36,7 @@ Every method gives you a **new** value; the one you had stays put. Great for avo
 ```js
 var d = $std.datetime.parse("2026-07-10T00:00:00Z");
 var next = d.add({ days: 1 });
-d.day();    // 10  (unchanged!)
+d.day(); // 10  (unchanged!)
 next.day(); // 11
 ```
 
@@ -44,14 +44,14 @@ next.day(); // 11
 
 ```js
 var d = $std.datetime.parse("2026-07-10T13:30:00Z");
-d.year();       // 2026
-d.month();      // 7   (1–12)
-d.day();        // 10
-d.hour();       // 13
-d.weekday();    // 5   (ISO: 1 = Monday … 7 = Sunday, so 5 = Friday)
-d.quarter();    // 3   (1–4)
+d.year(); // 2026
+d.month(); // 7   (1–12)
+d.day(); // 10
+d.hour(); // 13
+d.weekday(); // 5   (ISO: 1 = Monday … 7 = Sunday, so 5 = Friday)
+d.quarter(); // 3   (1–4)
 d.day_of_year(); // 191
-d.iso_week();   // { week: 28, week_year: 2026 }
+d.iso_week(); // { week: 28, week_year: 2026 }
 d.days_in_month(); // 31
 ```
 
@@ -62,7 +62,7 @@ Add or subtract any mix of `years`, `months`, `weeks`, `days`, `hours`, `minutes
 
 ```js
 var due = $std.datetime.parse(ctx.invoiced).add({ months: 1 }); // one month later
-$std.datetime.parse(ctx.when).sub({ weeks: 2 });                 // two weeks earlier
+$std.datetime.parse(ctx.when).sub({ weeks: 2 }); // two weeks earlier
 ```
 
 Months and years are **smart** about short months — Jan 31 + 1 month lands on the **last day
@@ -78,8 +78,8 @@ $std.datetime.from({ year: 2026, month: 1, day: 31 }).add({ months: 1 }).day(); 
 
 ```js
 d.start_of("month").iso(); // "2026-07-01T00:00:00Z"
-d.end_of("month").iso();   // "2026-07-31T23:59:59.999Z"
-d.start_of("quarter");     // first instant of the calendar quarter
+d.end_of("month").iso(); // "2026-07-31T23:59:59.999Z"
+d.start_of("quarter"); // first instant of the calendar quarter
 ```
 
 ### Business days (skip the weekend)
@@ -89,8 +89,8 @@ Saturdays and Sundays are skipped. (Holidays are **not** — those are country/c
 ```js
 var fri = $std.datetime.parse("2026-07-10T00:00:00Z"); // a Friday
 fri.add_business_days(1).weekday(); // 1 (the next Monday)
-fri.is_weekend();                    // false
-fri.is_business_day();               // true
+fri.is_weekend(); // false
+fri.is_business_day(); // true
 ```
 
 ## How far apart? Compare?
@@ -98,11 +98,11 @@ fri.is_business_day();               // true
 ```js
 var a = $std.datetime.parse("2026-07-10T00:00:00Z");
 var b = $std.datetime.parse("2026-07-08T00:00:00Z");
-a.diff(b);            // { total_ms, total_seconds, days: 2, hours, minutes, seconds }  (signed)
+a.diff(b); // { total_ms, total_seconds, days: 2, hours, minutes, seconds }  (signed)
 a.diff_in(b, "days"); // 2   (whole units: ms|seconds|minutes|hours|days|weeks)
 
-a.gt(b);              // true   (also: cmp / eq / lt / lte / gte)
-a.is_between(b, a);   // true   (inclusive)
+a.gt(b); // true   (also: cmp / eq / lt / lte / gte)
+a.is_between(b, a); // true   (inclusive)
 ```
 
 > 🚫 There's no "is it in the past?" helper on purpose — that would secretly read the clock.
@@ -117,7 +117,7 @@ underlying moment stays the same. This is the thing UTC-only tools simply can't 
 ```js
 var d = $std.datetime.parse("2026-07-15T12:00:00Z");
 var tokyo = d.in_zone("Asia/Tokyo");
-tokyo.hour();               // 21   (12:00 UTC is 21:00 in Tokyo)
+tokyo.hour(); // 21   (12:00 UTC is 21:00 in Tokyo)
 tokyo.epoch_ms() === d.epoch_ms(); // true — it's the SAME moment, just read in Tokyo
 
 // "End of this month, in the customer's timezone" — done right:
@@ -129,10 +129,10 @@ A timezone name it doesn't recognize throws, so typos surface immediately.
 ## Get your answer out
 
 ```js
-d.iso();      // "2026-07-10T13:30:00Z"   (RFC 3339; pass a zone for that offset)
-d.unix();     // 1783690200               (epoch seconds)
+d.iso(); // "2026-07-10T13:30:00Z"   (RFC 3339; pass a zone for that offset)
+d.unix(); // 1783690200               (epoch seconds)
 d.epoch_ms(); // 1783690200000            (epoch milliseconds — the canonical value)
-d.format("YYYY-MM-DD HH:mm:ss");        // "2026-07-10 13:30:00"  (numeric tokens only)
+d.format("YYYY-MM-DD HH:mm:ss"); // "2026-07-10 13:30:00"  (numeric tokens only)
 ```
 
 `format` tokens are plain **numbers** (no language-specific month names): `YYYY` `YY` `MM`

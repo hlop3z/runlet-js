@@ -30,22 +30,22 @@ that change's `design.md`.
 The mux is a reference monitor: every registered-capability call passes central enforcement —
 the op-count limit, per-op metering, deadline propagation, error-taxonomy mapping, and the SSRF
 guard for `ScriptControlled` targets. **It fails closed**: if its own enforcement cannot be
-evaluated (a trust-policy hook errors *or panics*), the call is denied, never dispatched.
+evaluated (a trust-policy hook errors _or panics_), the call is denied, never dispatched.
 
 Complete mediation is only complete if the bypasses are named. The authorities reachable from a
 script that do **not** pass the mux are, exhaustively:
 
-| Authority | Where it lives | Why it bypasses the mux | Its own control |
-|---|---|---|---|
-| `http` | in-engine (`http.rs`), script-controlled URL | carries in-engine reqwest code, not an egress backend | the SSRF guard (allowlist + private-IP block + connect-time DNS pinning) is applied in-module and cannot be forgotten |
-| wall clock | ambient JS (`Date`, `Date.now`) | JS runtime primitive, not a capability | removed under `Profile::Deterministic` (see below) |
-| entropy / RNG | ambient JS (`Math.random`), `$std.crypto.uuid` | JS runtime primitive | removed under `Profile::Deterministic` |
-| `datetime` clock | `$std.datetime.now` | injected utility, not I/O | removed under `Profile::Deterministic` |
-| process exit | not exposed | QuickJS has no host process access | n/a |
+| Authority        | Where it lives                                 | Why it bypasses the mux                               | Its own control                                                                                                       |
+| ---------------- | ---------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `http`           | in-engine (`http.rs`), script-controlled URL   | carries in-engine reqwest code, not an egress backend | the SSRF guard (allowlist + private-IP block + connect-time DNS pinning) is applied in-module and cannot be forgotten |
+| wall clock       | ambient JS (`Date`, `Date.now`)                | JS runtime primitive, not a capability                | removed under `Profile::Deterministic` (see below)                                                                    |
+| entropy / RNG    | ambient JS (`Math.random`), `$std.crypto.uuid` | JS runtime primitive                                  | removed under `Profile::Deterministic`                                                                                |
+| `datetime` clock | `$std.datetime.now`                            | injected utility, not I/O                             | removed under `Profile::Deterministic`                                                                                |
+| process exit     | not exposed                                    | QuickJS has no host process access                    | n/a                                                                                                                   |
 
 Adding any new authority to this list is a reviewed change, not an implementation detail.
 
-### Deterministic profile *removes*, it does not gate
+### Deterministic profile _removes_, it does not gate
 
 `Profile::Deterministic` injects **no** registered I/O capability and no `io` mux at all, and it
 `delete`s the ambient nondeterministic surfaces (`Math.random`, `Date.now`, `$std.datetime.now`,
@@ -61,7 +61,7 @@ The removal is **split by surface** (since the `lazy-std-injection` change): the
 are not `$std` members (`Math.random`, no-arg `Date()`) are still deleted by the post-eval
 `js/determinism.js` pass, but the prunable `$std` members (`$std.datetime.now`, `$std.crypto.uuid`)
 are pruned **inside the lazy builder** — under `Profile::Deterministic` the builder constructs the
-already-pruned variant on first access, so the post-hoc pass never has to *read* `$std.datetime`/
+already-pruned variant on first access, so the post-hoc pass never has to _read_ `$std.datetime`/
 `$std.crypto` (which would force-build a member the handler may never touch). See `js/determinism.js`,
 `engine.rs`'s `build_unit_sources` + `deterministic_build_omits_ambient_authorities`.
 
@@ -72,18 +72,18 @@ The `$std` value-utils (`decimal`/`money`/`crypto`/`env`/`secrets`/`datetime`/`t
 Each is a non-configurable getter-only accessor on `$std` (`js/std_lazy.js`); the cheap native FFI
 bridges (`__decimal`/`__sys`/`__template`) stay eager, and only the expensive wrapper IIFE is
 deferred. On first read the native `__stdBuild(key)` parses+executes the wrapper into a fresh scratch
-realm (whose prototype is the real `$std`, so a wrapper's `$std.<dep>` read fires *that* member's
+realm (whose prototype is the real `$std`, so a wrapper's `$std.<dep>` read fires _that_ member's
 getter — resolving inter-member deps on demand), the result is deep-frozen, memoized, and returned;
 an untouched member is never built. The projected `$` global funnels through the same accessor
 (`$ === $std.money`), and `Object.freeze($std)` locks the container without firing any getter. This
 is observationally identical to the old eager injection (identity, deep-freeze, determinism prune,
 gating all preserved) but makes the per-request bootstrap usage-weighted: a util-free handler dropped
 from ~5.0 ms to ~1.1 ms (~4.6×). It does **not** change the per-request isolation model — each request
-still runs in a fresh `Context`; laziness only changes *when* a member is built *within* a request.
+still runs in a fresh `Context`; laziness only changes _when_ a member is built _within_ a request.
 
 ### Bytecode-precompiled injected surface (`precompile-injected-js-bytecode`)
 
-Lazy materialization cut *how many* wrappers get built per request; this change cuts the cost of
+Lazy materialization cut _how many_ wrappers get built per request; this change cuts the cost of
 building each one — and of the always-injected framework scaffolding — by **loading precompiled
 `QuickJS` bytecode instead of re-parsing source**. The injected framework scripts (`std.js`,
 `bridge.js`, `ffi.js`, `std_lazy.js`, `std_project.js`, `std_freeze.js`) and the
@@ -92,7 +92,7 @@ profile/request-independent value-util build-units (decimal/money/text/list/dict
 (`inject::compile_surface`, stored on `JsPool`) and loaded into each fresh context via the audited
 self-produced-bytecode `Module::load` (`classify::eval_surface_bytecode`). `sys` stays source-parsed
 (its wrapper body carries per-request env/secrets). rquickjs 0.12 serializes bytecode only for ES
-*modules*, so each classic-script injection unit is loaded as a tiny side-effect module — behavior
+_modules_, so each classic-script injection unit is loaded as a tiny side-effect module — behavior
 is byte-identical because the scripts install via explicit `$std.`/`globalThis.` assignment (proven
 by an equivalence golden test across both profiles).
 

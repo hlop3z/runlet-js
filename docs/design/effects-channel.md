@@ -1,16 +1,16 @@
 # The effects channel — `emit(kind, value)`
 
-A handler's `return` carries exactly one thing: *the answer* (`{data}` / `{error}`). Real logic
-often needs to say more — *why* it decided (an audit trail), a *stream of items* it found (a
-reconciliation run's mismatches), or *side effects it wants performed* (send an email, flip a
+A handler's `return` carries exactly one thing: _the answer_ (`{data}` / `{error}`). Real logic
+often needs to say more — _why_ it decided (an audit trail), a _stream of items_ it found (a
+reconciliation run's mismatches), or _side effects it wants performed_ (send an email, flip a
 flag) — and it needs those captured **even when the handler later fails.** The effects channel is
 that second output.
 
 ```js
 function handler(ctx) {
   emit("decided", { tier: "tier-3", reason: "spend > 10k" }); // an audit/decision trail
-  for (const m of mismatches) emit("finding", m);             // itemized findings
-  emit("email", { to: ctx.user, template: "welcome" });       // an intent for the host to perform
+  for (const m of mismatches) emit("finding", m); // itemized findings
+  emit("email", { to: ctx.user, template: "welcome" }); // an intent for the host to perform
   return json({ ok: true });
 }
 ```
@@ -21,7 +21,7 @@ The response becomes `{ data, error, meta, effects }`, where `effects` is an ord
 ## Logic proposes, the host disposes
 
 The sandbox holds no credentials and performs no privileged action. `emit` lets a script
-*propose* a structured effect; a **trusted host** *disposes* of it — records the audit, executes
+_propose_ a structured effect; a **trusted host** _disposes_ of it — records the audit, executes
 the intent, stores the findings. The box only captures and surfaces; it never interprets what an
 effect means. This is the same "capability the author cannot opt out of" discipline as the egress
 mux, applied to outputs instead of inputs.
@@ -33,7 +33,7 @@ plus an opaque **`value`** (verbatim `JSON.stringify` output, preserved byte-for
 `serde_json::RawValue`).
 
 `kind` is the platform's **routing/governance slot**: the core may route, count, and — in a later
-change — *authorize* effects by `kind` (gate a `charge` intent like a capability), but it never
+change — _authorize_ effects by `kind` (gate a `charge` intent like a capability), but it never
 interprets the meaning of a tag. An opaque, script-controlled `{type}` convention buried in the
 JSON could not be trusted for authorization; a first-class tag can. Making `kind` required keeps
 the whole effect stream uniformly typed, with no untyped escape hatch to special-case.
@@ -46,7 +46,7 @@ the existing "the value is opaque to the core" philosophy.
 Effects emitted **before** a handler throws are still surfaced, on the (error) response. The
 per-invocation buffer drains after execution regardless of outcome, so an itemized run keeps
 everything it found up to the crash — the one thing a bare `return` cannot do. Consumers should
-treat a non-2xx response's `effects` as a *partial* trail.
+treat a non-2xx response's `effects` as a _partial_ trail.
 
 ## Bounds
 
@@ -59,7 +59,7 @@ treat a non-2xx response's `effects` as a *partial* trail.
 
 ## The three use-case clusters
 
-1. **Audit / decision log** — emit the *why* of a decision alongside the answer.
+1. **Audit / decision log** — emit the _why_ of a decision alongside the answer.
 2. **Itemized findings** — emit each mismatch a reconciliation run finds; keep them on a crash.
 3. **Intent outbox** — emit `email` / `charge` actions a trusted host performs, so the sandbox
    never holds a credential.

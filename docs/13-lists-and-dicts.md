@@ -41,12 +41,12 @@ $std.list(orders).where({ status: "paid", region: "US" }).count(); // 1
 Name the field. Add `"desc"` to flip it:
 
 ```js
-$std.list(orders).sort_by("total").column("id").to_array();          // cheapest first
-$std.list(orders).sort_by("total", "desc").first();                  // the biggest order
+$std.list(orders).sort_by("total").column("id").to_array(); // cheapest first
+$std.list(orders).sort_by("total", "desc").first(); // the biggest order
 ```
 
 Money, decimals, and dates sort **by their real value**, not alphabetically — so `$100.00` sorts
-after `$19.99` (a plain `"100.00"` string would sort *before* it), and a `datetime` column sorts in
+after `$19.99` (a plain `"100.00"` string would sort _before_ it), and a `datetime` column sorts in
 time order.
 
 ### Grab one column: `column`
@@ -104,11 +104,11 @@ Because the robot keeps lists safe, you read an item with `.get(i)` (or `.at(-1)
 one) — **not** square brackets `[i]`:
 
 ```js
-$std.list(["a", "b", "c"]).get(0);  // "a"
-$std.list(["a", "b", "c"]).at(-1);  // "c"
-$std.list(orders).first();          // the first order (or null if empty)
-$std.list(orders).last();           // the last order  (or null if empty)
-$std.list(orders).len();            // 3
+$std.list(["a", "b", "c"]).get(0); // "a"
+$std.list(["a", "b", "c"]).at(-1); // "c"
+$std.list(orders).first(); // the first order (or null if empty)
+$std.list(orders).last(); // the last order  (or null if empty)
+$std.list(orders).len(); // 3
 ```
 
 You can also loop with `for..of` or spread with `[...]` — those work like normal.
@@ -131,22 +131,22 @@ The everyday hero. Reach deep with a dotted path, and give a fallback so a missi
 crashes your script:
 
 ```js
-$std.dict(customer).get("address.city");          // "London"
-$std.dict(customer).get("address.country", "—");  // "—"  (missing → your fallback)
-$std.dict(customer).get("billing.card.last4");    // undefined (no crash)
+$std.dict(customer).get("address.city"); // "London"
+$std.dict(customer).get("address.country", "—"); // "—"  (missing → your fallback)
+$std.dict(customer).get("billing.card.last4"); // undefined (no crash)
 ```
 
 ### Keep or drop fields: `pick` / `omit`
 
 ```js
-$std.dict(customer).pick("name", "vip").to_object();  // { name: "Ada", vip: true }
-$std.dict(customer).omit("address").to_object();      // { name: "Ada", vip: true }
+$std.dict(customer).pick("name", "vip").to_object(); // { name: "Ada", vip: true }
+$std.dict(customer).omit("address").to_object(); // { name: "Ada", vip: true }
 ```
 
 ### Check and combine: `has` / `merge`
 
 ```js
-$std.dict(customer).has("vip");                       // true
+$std.dict(customer).has("vip"); // true
 $std.dict(customer).merge({ vip: false, tier: "gold" }).to_object();
 // { name:"Ada", address:{…}, vip:false, tier:"gold" }   (last value wins)
 ```
@@ -156,8 +156,8 @@ $std.dict(customer).merge({ vip: false, tier: "gold" }).to_object();
 These bridge back to `list`, so you can keep chaining:
 
 ```js
-$std.dict({ a: 1, b: 2 }).keys().to_array();    // ["a", "b"]
-$std.dict({ a: 1, b: 2 }).values().to_array();  // [1, 2]
+$std.dict({ a: 1, b: 2 }).keys().to_array(); // ["a", "b"]
+$std.dict({ a: 1, b: 2 }).values().to_array(); // [1, 2]
 $std.dict({ a: 1, b: 2 }).entries().to_array(); // [["a",1], ["b",2]]
 ```
 
@@ -169,7 +169,7 @@ value and leaves the original alone. Chain freely without worrying about clobber
 ```js
 var l = $std.list([3, 1, 2]);
 l.sort_by().to_array(); // [1, 2, 3]
-l.to_array();           // [3, 1, 2]  (unchanged!)
+l.to_array(); // [3, 1, 2]  (unchanged!)
 ```
 
 ## Get the plain data back

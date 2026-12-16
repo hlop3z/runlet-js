@@ -1,14 +1,14 @@
 # The diagnostic log channel — `log.*`
 
 A sandboxed `handler(ctx)` has **no `console`**. A script author is blind to intermediate values,
-and a failing run leaves no trace of *why* it behaved as it did. `log.*` is the first-class
+and a failing run leaves no trace of _why_ it behaved as it did. `log.*` is the first-class
 diagnostic primitive that fills that gap — structured, leveled, lossy, and returned on the
 response for the gateway to route.
 
 ```js
 function handler(ctx) {
   log.info("charged {user} {amount}", { user: ctx.id, amount: "10.00" }); // → "charged 42 10.00"
-  const l = log.with({ requestId: ctx.reqId });   // bound context on every entry from `l`
+  const l = log.with({ requestId: ctx.reqId }); // bound context on every entry from `l`
   if (retrying) l.warn("retrying attempt {n}", { n });
   return json({ ok: true });
 }
@@ -17,30 +17,30 @@ function handler(ctx) {
 ## Why `log.*`, not `console.log`
 
 `console` carries the mental model "prints to a stream you own." A stateless box behind a gateway
-cannot honor that: output is *captured*, *policy-routed*, and *sometimes dropped*. A dedicated
+cannot honor that: output is _captured_, _policy-routed_, and _sometimes dropped_. A dedicated
 `log` global with explicit levels (`trace`/`debug`/`info`/`warn`/`error`) names the thing honestly
 and avoids dragging in `console.error`/`console.table`/… expectations that lie about where output
 goes. (D1)
 
 ## `log` vs `emit` — two different jobs
 
-They look similar (both capture a per-invocation buffer, both survive a throw) but their *policies*
+They look similar (both capture a per-invocation buffer, both survive a throw) but their _policies_
 diverge on every axis, which is why they are two primitives, not one:
 
-| | `emit(kind, value)` | `log.<level>(template, props)` |
-|---|---|---|
-| Audience | the **platform** (record/act) | the **developer** (diagnose) |
-| Delivery | always-on, never dropped | level-filtered, **lossy** |
-| Determinism | inside the reproducible `effects` | **outside** `data`/`effects` |
-| Disposition | the host authorizes/performs | returned; the gateway routes |
+|             | `emit(kind, value)`               | `log.<level>(template, props)` |
+| ----------- | --------------------------------- | ------------------------------ |
+| Audience    | the **platform** (record/act)     | the **developer** (diagnose)   |
+| Delivery    | always-on, never dropped          | level-filtered, **lossy**      |
+| Determinism | inside the reproducible `effects` | **outside** `data`/`effects`   |
+| Disposition | the host authorizes/performs      | returned; the gateway routes   |
 
-Rule of thumb: **`emit` is what the run *did*; `log` is how it *went*.** Billing/audit/intent →
+Rule of thumb: **`emit` is what the run _did_; `log` is how it _went_.** Billing/audit/intent →
 `emit`. "Why did this return 3?" → `log`.
 
 ## Message templates (Serilog), not a flat string
 
 `log.info("charged {user} {amount}", { user, amount })` captures the **template**, the **named
-properties**, and a **rendered message**. You get a human-readable line *and* queryable structured
+properties**, and a **rendered message**. You get a human-readable line _and_ queryable structured
 fields from one call: a playground panel can color by level and render the key/values, and a future
 indexed sink can filter on `user` without reparsing strings. The `{name}` substitution happens in
 JS (where the properties object already lives — no Rust-side reparse); an unknown placeholder is
@@ -94,11 +94,11 @@ byte-identical outputs across runs.
 
 ## Build, not adopt (the dependency decision)
 
-No new dependency. The Message Templates model is a language-neutral *spec* with no Rust
-implementation, and `tracing`/`slog` target *Rust-side, compile-time* logging — whereas our events
+No new dependency. The Message Templates model is a language-neutral _spec_ with no Rust
+implementation, and `tracing`/`slog` target _Rust-side, compile-time_ logging — whereas our events
 originate dynamically from **JS calls in QuickJS** and must be captured into a per-invocation buffer.
 Bridging them through `tracing` + `tracing-capture` is more machinery than capturing structured
-entries directly and fights tracing's compile-time-fields model. We adopt the *design* (Message
+entries directly and fights tracing's compile-time-fields model. We adopt the _design_ (Message
 Templates semantics + tracing's level model + Serilog sinks + Pino's cost/child ideas), not a
 crate. The engine FFI reuses the vetted string-in/JSON-string bridge `emit` and every capability
 already use; the response field rides the same envelope as `effects`.

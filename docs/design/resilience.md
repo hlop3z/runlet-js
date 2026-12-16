@@ -12,11 +12,11 @@ anything else is a service the operator runs next to the box and reaches over `h
 `CapabilityDef` an embedder compiles into their own binary. The **box-side** resilience tiers
 are therefore:
 
-| Tier | Layer                                 | What it guarantees                                                        |
-| ---- | ------------------------------------- | ------------------------------------------------------------------------- |
-| 1    | **Bulkhead (bounded concurrency)**    | A slow downstream can't consume all threads; excess load fast-fails 503  |
-| 2    | **Wall-clock deadline**               | An execution — and every outbound call inside it — is bounded            |
-| 5    | **Per-partition fairness**            | One key can't monopolize a pod (per-pod cap; global fairness is the gateway's job) |
+| Tier | Layer                              | What it guarantees                                                                 |
+| ---- | ---------------------------------- | ---------------------------------------------------------------------------------- |
+| 1    | **Bulkhead (bounded concurrency)** | A slow downstream can't consume all threads; excess load fast-fails 503            |
+| 2    | **Wall-clock deadline**            | An execution — and every outbound call inside it — is bounded                      |
+| 5    | **Per-partition fairness**         | One key can't monopolize a pod (per-pod cap; global fairness is the gateway's job) |
 
 Deeper connection-side tiers (server-side statement timeouts, connect breakers, pooler
 timeouts) are **not box concerns** — they belong to the database or service behind `http`,

@@ -18,7 +18,7 @@ keeps you safe:
 
 ```js
 $std.template.html("<p>Hi {{ name }}</p>"); // for a web page or HTML email
-$std.template.text("Hi {{ name }}");         // for a plain email, SMS, or receipt
+$std.template.text("Hi {{ name }}"); // for a plain email, SMS, or receipt
 ```
 
 - **`html`** turns dangerous characters in your data into safe ones automatically (so a customer
@@ -40,7 +40,7 @@ Give `render` a plain object. Each key fills the matching blank:
 
 ```js
 var invoice = $std.template.html(
-  "<h1>Invoice for {{ customer }}</h1><p>Total: {{ total }}</p>"
+  "<h1>Invoice for {{ customer }}</h1><p>Total: {{ total }}</p>",
 );
 
 invoice.render({ customer: "Acme Ltd", total: "100.00" });
@@ -54,7 +54,8 @@ You can **reuse** one template with different data as many times as you like —
 Use `{% for %}` to repeat a piece for each item — perfect for invoice lines:
 
 ```js
-$std.template.text("{% for item in items %}- {{ item }}\n{% endfor %}")
+$std.template
+  .text("{% for item in items %}- {{ item }}\n{% endfor %}")
   .render({ items: ["Coffee", "Tea", "Cake"] });
 // "- Coffee\n- Tea\n- Cake\n"
 ```
@@ -62,7 +63,7 @@ $std.template.text("{% for item in items %}- {{ item }}\n{% endfor %}")
 ## Long templates: backticks work, with one gotcha ⚠️💲
 
 For a big multi-line template, JavaScript **backtick strings** (`` ` ``) are much nicer than
-gluing lines with `+`. They work fine here! There's just **one trap**: a `$` sitting *right before*
+gluing lines with `+`. They work fine here! There's just **one trap**: a `$` sitting _right before_
 a `{{ blank }}`.
 
 Backtick strings have their own blanks too — JavaScript's `${…}`. So when JavaScript sees
@@ -73,20 +74,24 @@ The fix: put a backslash before that dollar sign — `\$` — so JavaScript leav
 need this where a `$` touches a `{{`; a plain `{{ customer }}` needs nothing.
 
 ```js
-var body = $std.template.html(`
+var body = $std.template
+  .html(
+    `
   <h1>Invoice for {{ customer }}</h1>
   <ul>
   {% for line in lines %}<li>{{ line.item }} — \${{ line.price }}</li>{% endfor %}
   </ul>
   <p><b>Total: \${{ total }}</b></p>
-`).render(ctx);
+`,
+  )
+  .render(ctx);
 // the \$ becomes a normal "$", and {{ line.price }} / {{ total }} fill in as usual
 ```
 
 Don't like backslashes? Let the template add the `$` instead, so it never touches JavaScript's `${`:
 
 ```js
-`<p><b>Total: {{ "$" ~ total }}</b></p>`   // ~ glues text together in a blank → "$12.00"
+`<p><b>Total: {{ "$" ~ total }}</b></p>`; // ~ glues text together in a blank → "$12.00"
 ```
 
 (One more note: backticks keep your line breaks and indentation, so those spaces show up in the
@@ -98,7 +103,9 @@ to `+`.)
 If the data is missing a blank, the robot just leaves it **empty** — it won't throw a tantrum:
 
 ```js
-$std.template.text("Hi {{ name }}, your code is {{ code }}").render({ name: "Sam" });
+$std.template
+  .text("Hi {{ name }}, your code is {{ code }}")
+  .render({ name: "Sam" });
 // "Hi Sam, your code is "    ← no `code`? no problem
 ```
 
@@ -116,7 +123,9 @@ $std.template.text("Balance: {{ amount }}").missing("—").render({});
 Handy when a person pastes in their own template and you want to ask them for the right data:
 
 ```js
-$std.template.text("Dear {{ first }} {{ last }}, order {{ order_id }} shipped.").fields();
+$std.template
+  .text("Dear {{ first }} {{ last }}, order {{ order_id }} shipped.")
+  .fields();
 // ["first", "last", "order_id"]   ← the blanks it uses, sorted
 ```
 
@@ -128,7 +137,7 @@ handle it:
 
 ```js
 try {
-  $std.template.text("Hi {{ name ");   // oops, never closed
+  $std.template.text("Hi {{ name "); // oops, never closed
 } catch (e) {
   // caught it — the robot keeps running
 }
@@ -143,12 +152,12 @@ give the **exact same words** — so it works everywhere, including the robot's 
 ## Cheat sheet
 
 ```js
-$std.template.html(src)          // compile — auto-escapes values (web / HTML email)
-$std.template.text(src)          // compile — values left as-is (plain email / SMS / receipt)
+$std.template.html(src); // compile — auto-escapes values (web / HTML email)
+$std.template.text(src); // compile — values left as-is (plain email / SMS / receipt)
 
-tpl.render(data)                 // fill the blanks from an object → a string
-tpl.missing("—")                 // new template: show this for a missing blank
-tpl.fields()                     // the blank names it uses (sorted)
+tpl.render(data); // fill the blanks from an object → a string
+tpl.missing("—"); // new template: show this for a missing blank
+tpl.fields(); // the blank names it uses (sorted)
 
 // blanks:  {{ value }}          drop in a value
 //          {% for x in xs %}…{% endfor %}   repeat for each item

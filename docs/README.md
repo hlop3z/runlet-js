@@ -25,7 +25,7 @@ Read these in order. Each one is short.
 3. **[Reach a database or your own service](03-capabilities.md)** — reach a database, cache,
    queue, mail relay, or any service: `http` to a local service, or build your own capability. 🔌
 4. **[`$` — Money & Exact Numbers](05-decimal.md)** — currency-safe money with `$("19.99",
-   "USD")` (tax, penny-safe splits) plus `Decimal` for exact non-money math. Always on. 💵
+"USD")` (tax, penny-safe splits) plus `Decimal` for exact non-money math. Always on. 💵
 5. **[`$std` — the built-in toolbox](09-std.md)** — hashing, signing, and
    use-but-never-see secrets. Always on (no setup) for `crypto`. 🧰
 6. **[`datetime` — dates & times done right](10-datetime.md)** — parse, calendar math,
@@ -39,9 +39,9 @@ Read these in order. Each one is short.
    SMS, and receipts with `{{ blanks }}`; `html` mode auto-escapes, `text` mode is verbatim.
    Always on. 📝
 10. **[`check` — is this number typed right?](15-check.md)** — catch typos in cards, barcodes,
-   and bank codes with their built-in check digit (`luhn`, `gtin`, `iso7064`). Always on. ✅
+    and bank codes with their built-in check digit (`luhn`, `gtin`, `iso7064`). Always on. ✅
 11. **[When Things Go Wrong (Errors)](99-errors.md)** — what the robot hands back when
-   something fails, and how to read it. 🚦
+    something fails, and how to read it. 🚦
 
 ## The super-powers 🦸
 
@@ -50,9 +50,9 @@ little `config` to your message. That keeps things safe.
 
 There is **one** built-in super-power:
 
-| Super-power | What it does                          | Turn it on with          |
-| ----------- | ------------------------------------- | ------------------------ |
-| `http`      | Talk to other websites                | `config.allowed_hosts`   |
+| Super-power | What it does           | Turn it on with        |
+| ----------- | ---------------------- | ---------------------- |
+| `http`      | Talk to other websites | `config.allowed_hosts` |
 
 Anything else — a database, a cache, a queue, a mail relay, object storage — lives in a small helper service the
 grown-up (operator) runs next to the robot. That helper holds the keys and passwords; your script

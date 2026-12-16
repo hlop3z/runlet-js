@@ -46,19 +46,19 @@ var net = $("100.00", "USD");
 var gross = net.add_pct(8.25); // add 8.25% tax → 108.25 USD
 ```
 
-| Method              | Means                                | Example                                       |
-| ------------------- | ------------------------------------ | --------------------------------------------- |
-| `.add(m)`           | plus (same currency)                 | `$("1.10","USD").add($("0.20","USD"))` → 1.30 |
-| `.sub(m)`           | minus (same currency)                | `$("5","USD").sub($("1.50","USD"))` → 3.50    |
-| `.mul(n)`           | times a **number**                   | `$("19.99","USD").mul(3)` → 59.97             |
-| `.div(n)`           | divided by a **number** → money      | `$("99.00","USD").div(3)` → 33.00             |
-| `.div(m)`           | divided by **money** → a ratio       | `$("115","USD").div($("100","USD"))` → 1.15   |
-| `.neg()`            | flip the sign                        | `$("5","USD").neg()` → -5.00                   |
-| `.abs()`            | drop the sign                        | `$("-5","USD").abs()` → 5.00                   |
-| `.pct(p)`           | `p` percent of it                    | `$("200","USD").pct(8.25)` → 16.50            |
-| `.add_pct(p)`       | add `p` percent (tax, markup)        | `$("100","USD").add_pct(8.25)` → 108.25       |
-| `.sub_pct(p)`       | take off `p` percent (discount)      | `$("50","USD").sub_pct(10)` → 45.00           |
-| `.round(mode?)`     | round to the currency's cents        | `$("1.005","USD").round()` → 1.01             |
+| Method          | Means                           | Example                                       |
+| --------------- | ------------------------------- | --------------------------------------------- |
+| `.add(m)`       | plus (same currency)            | `$("1.10","USD").add($("0.20","USD"))` → 1.30 |
+| `.sub(m)`       | minus (same currency)           | `$("5","USD").sub($("1.50","USD"))` → 3.50    |
+| `.mul(n)`       | times a **number**              | `$("19.99","USD").mul(3)` → 59.97             |
+| `.div(n)`       | divided by a **number** → money | `$("99.00","USD").div(3)` → 33.00             |
+| `.div(m)`       | divided by **money** → a ratio  | `$("115","USD").div($("100","USD"))` → 1.15   |
+| `.neg()`        | flip the sign                   | `$("5","USD").neg()` → -5.00                  |
+| `.abs()`        | drop the sign                   | `$("-5","USD").abs()` → 5.00                  |
+| `.pct(p)`       | `p` percent of it               | `$("200","USD").pct(8.25)` → 16.50            |
+| `.add_pct(p)`   | add `p` percent (tax, markup)   | `$("100","USD").add_pct(8.25)` → 108.25       |
+| `.sub_pct(p)`   | take off `p` percent (discount) | `$("50","USD").sub_pct(10)` → 45.00           |
+| `.round(mode?)` | round to the currency's cents   | `$("1.005","USD").round()` → 1.01             |
 
 Two safety rules the money value enforces for you:
 
@@ -94,13 +94,13 @@ Modes: `"half_up"` (default), `"half_even"`, `"up"`, `"down"`, `"ceil"`, `"floor
 
 ## Getting money out 📤
 
-| Method         | Gives you                                                          |
-| -------------- | ----------------------------------------------------------------- |
-| `.to_minor()`  | integer cents for a payment API — `$("19.99","USD")` → `1999`      |
-| `.format()`    | a display string — `"$19.99"`                                     |
-| `.amount()`    | the number **without** the currency, as a `Decimal`               |
-| `.currency()`  | the currency code — `"USD"`                                        |
-| `.to_string()` | the exact amount text — `"19.99"`                                  |
+| Method         | Gives you                                                     |
+| -------------- | ------------------------------------------------------------- |
+| `.to_minor()`  | integer cents for a payment API — `$("19.99","USD")` → `1999` |
+| `.format()`    | a display string — `"$19.99"`                                 |
+| `.amount()`    | the number **without** the currency, as a `Decimal`           |
+| `.currency()`  | the currency code — `"USD"`                                   |
+| `.to_string()` | the exact amount text — `"19.99"`                             |
 
 In `json(...)`, money turns into a **self-describing** object automatically — amount, currency,
 and currency-correct minor units:
@@ -189,13 +189,13 @@ function handler(ctx) {
 
 `$` changed from "a bare decimal" to "money". Quick mapping:
 
-| Old (decimal `$`)          | New                                             |
-| -------------------------- | ----------------------------------------------- |
-| `$("19.99")` (not money)   | `$std.decimal("19.99")`                         |
-| `$("19.99").toCents()`     | `$("19.99", "USD").to_minor()`                  |
-| `$("1000").toCents(0)`     | `$("1000", "JPY").to_minor()` (currency sets 0) |
-| `$(1999).fromCents()`      | build money from minor units at construction    |
-| `.isZero()` / `.toNumber()`| `.is_zero()` / `.to_number()`                   |
+| Old (decimal `$`)           | New                                             |
+| --------------------------- | ----------------------------------------------- |
+| `$("19.99")` (not money)    | `$std.decimal("19.99")`                         |
+| `$("19.99").toCents()`      | `$("19.99", "USD").to_minor()`                  |
+| `$("1000").toCents(0)`      | `$("1000", "JPY").to_minor()` (currency sets 0) |
+| `$(1999).fromCents()`       | build money from minor units at construction    |
+| `.isZero()` / `.toNumber()` | `.is_zero()` / `.to_number()`                   |
 
 The old camelCase names (`isZero`, `isNegative`, `toNumber`) have been **removed** — use the
 snake_case forms (`is_zero`, `is_negative`, `to_number`). They were deprecated aliases for one

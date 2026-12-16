@@ -63,6 +63,7 @@ It's a **UUIDv7** — the front of the ID is the current time, so IDs made later
 after IDs made earlier. Great for database keys.
 
 ```js
+
 ```
 
 ### Encoders (turn text into safe shapes) 🔡
