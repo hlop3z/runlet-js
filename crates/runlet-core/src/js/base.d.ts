@@ -419,10 +419,10 @@ interface DateTime {
   iso_week(): IsoWeek;
   /** Number of days in this value's month (28–31). */
   days_in_month(): number;
-  /** A new instant shifted forward by `delta`: calendar units (`years`/`months` clamp end-of-month, `weeks`/`days`) on this view's local calendar keeping wall-clock time, then clock units as exact time. */
-  add(delta: DateTimeDelta): DateTime;
+  /** A new instant shifted forward by `delta` (a unit object, or an ISO 8601 duration string such as `"P1M"` / `"-PT90M"`): calendar units (`years`/`months` clamp end-of-month, `weeks`/`days`) on this view's local calendar keeping wall-clock time, then clock units as exact time. */
+  add(delta: DateTimeDelta | string): DateTime;
   /** A new instant shifted backward by `delta`. */
-  sub(delta: DateTimeDelta): DateTime;
+  sub(delta: DateTimeDelta | string): DateTime;
   /** The signed gap `this - other` broken into fields (accepts a value or epoch millis). */
   diff(other: DateTimeInput): DateTimeDiff;
   /** The signed count of whole `unit`s in `this - other` (truncated toward zero). */
@@ -521,10 +521,10 @@ interface PlainDate {
   iso_week(): IsoWeek;
   /** Number of days in this date's month (28–31). */
   days_in_month(): number;
-  /** Adds calendar units (months/years clamp to the end of the month). A clock key throws. */
-  add(delta: PlainDateDelta): PlainDate;
+  /** Adds calendar units (months/years clamp to the end of the month), as an object or an ISO 8601 duration string like `"P1W"`. A clock key or time part throws. */
+  add(delta: PlainDateDelta | string): PlainDate;
   /** Subtracts calendar units. A clock key throws. */
-  sub(delta: PlainDateDelta): PlainDate;
+  sub(delta: PlainDateDelta | string): PlainDate;
   /** The first day of the week (Monday), month, quarter or year. */
   start_of(unit: PlainDateUnit): PlainDate;
   /** The last day of the week (Sunday), month, quarter or year. */

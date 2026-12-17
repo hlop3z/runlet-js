@@ -115,6 +115,30 @@ paris.add({ days: 1 }).iso(); // "2026-03-29T09:00:00+02:00[Europe/Paris]"  (sam
 paris.add({ hours: 24 }).iso(); // "2026-03-29T10:00:00+02:00[Europe/Paris]" (exactly 24h later)
 ```
 
+### Durations as ISO 8601 strings
+
+`add` and `sub` also take an ISO 8601 duration string, on a `datetime` and a `date`:
+
+```js
+$std.datetime.parse("2026-01-31T00:00:00Z").add("P1M").iso(); // "2026-02-28T00:00:00Z"
+$std.datetime.parse(ctx.when).sub("PT90M"); // 90 minutes earlier
+$std.datetime.date("2026-07-10").add("P1W").iso(); // "2026-07-17"
+```
+
+Grammar: an optional leading `-`, then `P`, then `nY nM nW nD`, then (for a time part) `T` and
+`nH nM n.nS`, in that order — e.g. `P1Y2M3W4DT5H6M7.5S`. Years fold into months and weeks into
+days, so the result is exactly the object form (`P1Y` ≡ `{ months: 12 }`). `sub("-P1D")` adds a day.
+
+Rejected with an `add:` / `sub:` error (never rounded):
+
+- empty or malformed text: `"P"`, `"PT"`, `"1 month"`, `"P1M "` (surrounding spaces), friendly
+  forms like `"1h 30m"`;
+- a fraction on a calendar unit (`"P1.5D"`); fractions are allowed only on the last time unit
+  (`"PT0.5S"`);
+- anything finer than a millisecond (`"PT0.0001S"`);
+- a value too large to represent;
+- a time part on a `date` (`"PT1H"` throws `a date has no time units`).
+
 ### Snap to the start or end of a period
 
 `day`, `week` (starts **Monday**), `month`, `quarter`, `year`:

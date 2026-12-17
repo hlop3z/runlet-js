@@ -57,9 +57,11 @@ use crate::sandbox;
 
 mod date;
 mod datetime;
+mod duration;
 
 use date::date_dispatch;
 use datetime::datetime_dispatch;
+use duration::duration_dispatch;
 
 /// Per-request runtime-stdlib context: operator-supplied env + secrets (both opt-in).
 ///
@@ -201,6 +203,7 @@ fn dispatch(domain: &str, op: &str, payload: &str, secrets: &SecretStore) -> Res
         "crypto" => crypto_dispatch(op, &parsed, secrets),
         "date" => date_dispatch(op, &parsed),
         "datetime" => datetime_dispatch(op, &parsed),
+        "duration" => duration_dispatch(op, &parsed),
         other => Err(format!("unknown sys domain: '{other}'")),
     }
 }

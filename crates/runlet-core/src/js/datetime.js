@@ -77,11 +77,26 @@
     var hours = x.hours || 0, minutes = x.minutes || 0, seconds = x.seconds || 0, ms = x.ms || 0;
     return ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms;
   }
+  // An ISO 8601 duration string ("P1Y2M3W4DT5H6M7.5S", leading "-") → {months, days, fixed_ms},
+  // parsed by the Rust `duration` domain. Errors lead with the calling method's name.
+  function durationOf(text, method) {
+    var res = JSON.parse(__sys("duration", "parse", JSON.stringify({ text: text })));
+    if (res && res.error) throw new Error(method + ": " + res.error);
+    return res.v;
+  }
   function shifted(self, delta, sign, method) {
-    checkUnits(delta, DATETIME_UNITS, method);
-    var p = payloadFor(self, {
-      months: sign * monthsOf(delta), days: sign * daysOf(delta), fixed_ms: sign * fixedMs(delta),
-    });
+    var p;
+    if (typeof delta === "string") {
+      var dur = durationOf(delta, method);
+      p = payloadFor(self, {
+        months: sign * dur.months, days: sign * dur.days, fixed_ms: sign * dur.fixed_ms,
+      });
+    } else {
+      checkUnits(delta, DATETIME_UNITS, method);
+      p = payloadFor(self, {
+        months: sign * monthsOf(delta), days: sign * daysOf(delta), fixed_ms: sign * fixedMs(delta),
+      });
+    }
     return new DateTime(call("add", p), self.zone);
   }
   DateTime.prototype.add = function (delta) { return shifted(this, delta, 1, "add"); };
@@ -244,6 +259,13 @@
 
   var DATE_CLOCK_KEYS = ["hours", "minutes", "seconds", "ms"];
   function dateShifted(self, delta, sign, method) {
+    if (typeof delta === "string") {
+      var dur = durationOf(delta, method);
+      if (dur.fixed_ms !== 0) throw new Error(method + ": a date has no time units");
+      return new PlainDate(callDate(method, "add", {
+        d: self.d, months: sign * dur.months, days: sign * dur.days,
+      }));
+    }
     var x = delta || {};
     var i;
     for (i = 0; i < DATE_CLOCK_KEYS.length; i++) {

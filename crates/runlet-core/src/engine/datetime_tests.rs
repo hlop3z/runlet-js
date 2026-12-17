@@ -812,3 +812,46 @@ fn sort_rejects_mixed_types() {
     );
     assert!(out.contains("\"nulls\":"), "{out}");
 }
+
+/// `add`/`sub` accept ISO 8601 duration strings on both value types.
+#[test]
+fn add_accepts_iso_durations() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           return json({ \
+             eom: D.parse('2026-01-31T00:00:00Z').add('P1M').iso(), \
+             neg: D.parse('2026-01-31T00:00:00Z').sub('-P1D').eq(D.parse('2026-01-31T00:00:00Z').add({days:1})), \
+             full: D.parse('2026-01-01T00:00:00Z').add('P1Y2M3W4DT5H6M7.5S').iso(), \
+             week: date('2026-07-10').add('P1W').iso(), \
+             dsub: date('2026-07-10').sub('P1M').iso(), \
+             zero: date('2026-07-10').add('P0D').iso(), \
+             clock: msg(() => date('2026-07-10').add('PT1H')), \
+             clockSub: msg(() => date('2026-07-10').sub('PT1H')), \
+             bad: msg(() => D.parse('2026-01-01T00:00:00Z').add('1 month')), \
+             badSub: msg(() => D.parse('2026-01-01T00:00:00Z').sub('P')), \
+             fine: msg(() => D.parse('2026-01-01T00:00:00Z').add('PT0.0001S')), \
+             dbad: msg(() => date('2026-07-10').add('P1.5D')), \
+             huge: msg(() => D.parse('2026-01-01T00:00:00Z').add('P99999999999Y')), \
+           }); }",
+    );
+    for expected in [
+        "\"eom\":\"2026-02-28T00:00:00Z\"",
+        "\"neg\":true",
+        "\"full\":\"2027-03-26T05:06:07.500Z\"",
+        "\"week\":\"2026-07-17\"",
+        "\"dsub\":\"2026-06-10\"",
+        "\"zero\":\"2026-07-10\"",
+        "\"clock\":\"add: a date has no time units\"",
+        "\"clockSub\":\"sub: a date has no time units\"",
+        "\"bad\":\"add: invalid ISO 8601 duration",
+        "\"badSub\":\"sub: invalid ISO 8601 duration",
+        "\"fine\":\"add: duration finer than milliseconds\"",
+        "\"dbad\":\"add: invalid ISO 8601 duration",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(!out.contains("\"huge\":\"no throw\""), "{out}");
+    assert!(out.contains("\"huge\":\"add: "), "{out}");
+}
