@@ -534,8 +534,67 @@ fn invalid_operands_throw() {
     assert!(!out.contains("no error"), "{out}");
     assert!(!out.contains("\"eq\":\"\""), "{out}");
     for key in ["lt", "cmp", "diff"] {
-        let needle = format!("\"{key}\":\"datetime: expected");
+        let needle = format!("\"{key}\":\"{key}: expected a datetime");
         assert!(out.contains(&needle), "{key}: {out}");
+    }
+}
+
+/// Errors start with the calling method; unknown delta keys and non-string patterns throw; `null`
+/// is the same as an omitted zone.
+#[test]
+fn method_prefixed_errors_and_strict_inputs() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           const d = D.date('2026-07-10'); const t = D.parse('2026-07-10T02:00:00Z'); \
+           return json({ \
+             time: msg(() => d.to_datetime('UTC', '25:00')), \
+             zoneNum: msg(() => d.to_datetime(5)), \
+             timeNum: msg(() => d.to_datetime('UTC', 5)), \
+             toDateNum: msg(() => t.to_date(5)), \
+             zone: msg(() => d.to_datetime('Nope/Zone')), \
+             lt: msg(() => d.lt(5)), \
+             ltBad: msg(() => d.lt('bad')), \
+             ctor: msg(() => D.date('bad')), \
+             addDay: msg(() => t.add({day: 1})), \
+             subDay: msg(() => t.sub({day: 1})), \
+             dAddDay: msg(() => d.add({day: 1})), \
+             dSubMonth: msg(() => d.sub({month: 1})), \
+             dClock: msg(() => d.add({hours: 1})), \
+             fmtU: msg(() => t.format()), \
+             fmtN: msg(() => t.format(5)), \
+             dFmtU: msg(() => d.format()), \
+             dFmtN: msg(() => d.format(5)), \
+             nullDate: D.parse('2026-07-10T02:00:00Z').in_zone('America/New_York') \
+               .to_date(null).iso(), \
+             nullDt: d.to_datetime(null).iso(), \
+             allKeys: t.add({years:1, months:1, weeks:1, days:1, hours:1, minutes:1, seconds:1, ms:1}).iso() \
+           }); }",
+    );
+    for expected in [
+        "\"time\":\"to_datetime: invalid time '25:00'",
+        "\"zoneNum\":\"to_datetime: zone must be a string\"",
+        "\"timeNum\":\"to_datetime: time must be a string\"",
+        "\"toDateNum\":\"to_date: zone must be a string\"",
+        "\"zone\":\"to_datetime: ",
+        "\"lt\":\"lt: expected a date or date string\"",
+        "\"ltBad\":\"lt: cannot parse",
+        "\"ctor\":\"date: cannot parse",
+        "\"addDay\":\"add: unknown unit 'day'\"",
+        "\"subDay\":\"sub: unknown unit 'day'\"",
+        "\"dAddDay\":\"add: unknown unit 'day'\"",
+        "\"dSubMonth\":\"sub: unknown unit 'month'\"",
+        "\"dClock\":\"add: a date has no time units\"",
+        "\"fmtU\":\"format: pattern must be a string\"",
+        "\"fmtN\":\"format: pattern must be a string\"",
+        "\"dFmtU\":\"format: pattern must be a string\"",
+        "\"dFmtN\":\"format: pattern must be a string\"",
+        "\"nullDate\":\"2026-07-09\"",
+        "\"nullDt\":\"2026-07-10T00:00:00Z\"",
+        "\"allKeys\":\"2027-08-18T03:01:01.001Z\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
     }
 }
 
@@ -693,8 +752,9 @@ fn plain_date_rejections() {
         "\"fmt\":\"format: a date has no time tokens\"",
         "\"over\":\"add: ",
         "\"unit\":\"start_of: ",
-        "\"num\":\"date: expected a date or date string",
-        "\"bad\":\"date: ",
+        "\"num\":\"lt: expected a date or date string\"",
+        "\"bad\":\"date: input must be a YYYY-MM-DD string or {year, month, day}\"",
+        "\"zone\":\"to_datetime: ",
         "\"ws\":\"date: cannot parse",
         "\"frac\":\"add: ",
     ] {
@@ -724,4 +784,31 @@ fn plain_date_immutable_and_sortable() {
         out.contains("\"sorted\":[\"2026-07-10\",\"2026-07-12\"]"),
         "{out}"
     );
+}
+
+/// `sort_by` refuses to order keys of different types (a date's key is a string, a datetime's a
+/// number) instead of returning an arbitrary order.
+#[test]
+fn sort_rejects_mixed_types() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           return json({ \
+             mixed: msg(() => $std.list([date('2026-01-02'), D.parse('2026-01-01T00:00:00Z')]).sort_by()), \
+             numStr: msg(() => $std.list([2, 'a']).sort_by()), \
+             field: msg(() => $std.list([{k: 1}, {k: 'a'}]).sort_by('k', 'desc')), \
+             nulls: $std.list([2, null, 1]).sort_by().to_array(), \
+             ok: $std.list([date('2026-01-02'), date('2026-01-01')]).sort_by().to_array() }); }",
+    );
+    let want = "sort: cannot order values of different types";
+    for key in ["mixed", "numStr", "field"] {
+        let needle = format!("\"{key}\":\"{want}\"");
+        assert!(out.contains(&needle), "{key}: {out}");
+    }
+    assert!(
+        out.contains("\"ok\":[\"2026-01-01\",\"2026-01-02\"]"),
+        "{out}"
+    );
+    assert!(out.contains("\"nulls\":"), "{out}");
 }
