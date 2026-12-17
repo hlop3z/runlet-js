@@ -246,6 +246,12 @@ mod log_tests;
 #[cfg(test)]
 mod lazy_std_tests;
 
+/// Per-invocation `HttpTransport` selection and the profile rule: a deterministic (fixture)
+/// transport keeps `$std.http` under `Profile::Deterministic`; a live one never does.
+#[cfg(test)]
+#[cfg(feature = "http")]
+mod transport_tests;
+
 /// Golden equivalence: the injected framework surface loaded from precompiled bytecode is
 /// behaviorally identical to the same surface parsed from source (globals, projection identity,
 /// freeze/lock, determinism prune) under both profiles, and bytecode reuse never leaks state

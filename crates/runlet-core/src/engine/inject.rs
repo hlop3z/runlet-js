@@ -375,29 +375,38 @@ pub(super) fn inject_apis(
     params: &ExecParams<'_>,
     http_collector: &mut Option<Collector<HttpMetric>>,
 ) -> Result<(), EngineError> {
-    // Profile enforcement: the deterministic tier gets **no** I/O capability, regardless of
-    // what configs an `Invocation` carries — the boundary is enforced here, not trusted to
-    // the author (only the pure `$std` helpers, `emit`, and the read-hook remain, injected elsewhere).
-    if params.profile != Profile::Full {
+    if params.allowed_hosts.is_empty() {
         return Ok(());
     }
-    if !params.allowed_hosts.is_empty() {
-        let transport = http::ReqwestTransport::new(
-            params.allowed_hosts,
-            params.allow_private_targets,
-            params.wildcard_hosts_allowed,
-        )
-        .map_err(EngineError::internal)?;
-        *http_collector = Some(
-            http::inject_http(
-                qctx,
+    // Profile enforcement: the deterministic tier gets **no** live I/O, regardless of what
+    // configs an `Invocation` carries — the boundary is enforced here, not trusted to the author
+    // (only the pure `$std` helpers, `emit`, and the read-hook remain, injected elsewhere). The
+    // sole exception is a supplied transport that reports itself deterministic (a fixture
+    // transport): its answers are a pure function of the request, so `http` stays reproducible.
+    let transport: Arc<dyn http::HttpTransport> = match (params.profile, params.http_transport) {
+        (Profile::Full, Some(supplied)) => Arc::clone(supplied),
+        (Profile::Full, None) => Arc::new(
+            http::ReqwestTransport::new(
                 params.allowed_hosts,
-                params.max_ops,
+                params.allow_private_targets,
                 params.wildcard_hosts_allowed,
-                Arc::new(transport),
             )
             .map_err(EngineError::internal)?,
-        );
-    }
+        ),
+        (Profile::Deterministic, Some(supplied)) if supplied.is_deterministic() => {
+            Arc::clone(supplied)
+        }
+        (Profile::Deterministic, _) => return Ok(()),
+    };
+    *http_collector = Some(
+        http::inject_http(
+            qctx,
+            params.allowed_hosts,
+            params.max_ops,
+            params.wildcard_hosts_allowed,
+            transport,
+        )
+        .map_err(EngineError::internal)?,
+    );
     Ok(())
 }
