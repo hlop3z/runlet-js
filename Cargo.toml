@@ -71,6 +71,9 @@ hex = "0.4"
 hmac = "0.13"
 sha2 = "0.11"
 percent-encoding = "2"
+# The `datetime` parser's input-profile patterns (RFC 3339 / RFC 9557 / ISO 8601 shapes). Linear-
+# time matching; ASCII classes only, so the Unicode tables stay out.
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
 rustls = "0.23"
 reqwest = { version = "0.13", default-features = false, features = [
     "json",

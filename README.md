@@ -352,7 +352,8 @@ stubbed) under the deterministic profile.
 
 ```js
 function handler(ctx) {
-  // parse (ISO/RFC3339, YYYY-MM-DD, epoch ms, or a datetime → UTC); locale strings are NOT guessed
+  // parse (RFC 3339, RFC 9557 `…[Zone]`, ISO 8601 basic/extended, epoch ms, or a datetime);
+  // years 0000-9999; locale strings are NOT guessed
   var d = $std.datetime.parse(ctx.when);
 
   // components (year/month/day/hour/… weekday ISO 1=Mon, quarter, iso_week, days_in_month)
@@ -365,10 +366,11 @@ function handler(ctx) {
 
   // timezone-correct: "end of month in the customer's timezone"
   var local = due.in_zone("America/New_York");
-  local.end_of("month").iso();                       // computed + rendered in that zone
+  local.end_of("month").iso();                       // "…-05:00[America/New_York]" (RFC 9557)
+  local.add({ days: 1 });                            // calendar units follow local time across DST
   d.format("YYYY-MM-DD HH:mm", "Asia/Tokyo");         // locale-neutral numeric tokens
 
-  return json({ due: due }, null);                   // json() serializes as RFC 3339 UTC (Z)
+  return json({ due: due }, null);                   // json() = iso(): lossless, parses back exactly
 }
 ```
 

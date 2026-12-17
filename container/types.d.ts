@@ -322,8 +322,8 @@ interface MoneyFactory {
 // `datetime` — immutable UTC instant + timezone-aware views (always available)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** A value accepted anywhere a {@link DateTime} is expected: an ISO/RFC-3339 string, a
- * `YYYY-MM-DD` string, epoch milliseconds, or an existing {@link DateTime}. */
+/** A value accepted anywhere a {@link DateTime} is expected: an RFC 3339 / RFC 9557 / ISO 8601
+ * (basic or extended) date or date-time string, epoch milliseconds, or an existing {@link DateTime}. */
 type DateTimeInput = string | number | DateTime;
 
 /** The period unit for {@link DateTime.start_of} / {@link DateTime.end_of}. Weeks start Monday (ISO). */
@@ -418,7 +418,7 @@ interface DateTime {
   iso_week(): IsoWeek;
   /** Number of days in this value's month (28–31). */
   days_in_month(): number;
-  /** A new instant shifted forward by `delta` (calendar `years`/`months` clamp end-of-month). */
+  /** A new instant shifted forward by `delta`: calendar units (`years`/`months` clamp end-of-month, `weeks`/`days`) on this view's local calendar keeping wall-clock time, then clock units as exact time. */
   add(delta: DateTimeDelta): DateTime;
   /** A new instant shifted backward by `delta`. */
   sub(delta: DateTimeDelta): DateTime;
@@ -456,7 +456,7 @@ interface DateTime {
    * unknown zone throws.
    */
   in_zone(zone: string): DateTime;
-  /** RFC 3339 — UTC `Z` by default (or this view's zone), or the given `zone`'s offset. */
+  /** RFC 3339 — UTC `Z` by default; for this view's zone (or the given `zone`), its offset plus the RFC 9557 `[zone]` suffix. Always parses back to the same value. */
   iso(zone?: string): string;
   /** Epoch seconds (floored). */
   unix(): number;
@@ -468,7 +468,7 @@ interface DateTime {
    * @example dt.format("YYYY-MM-DD HH:mm:ss"); // "2026-07-10 13:30:00"
    */
   format(pattern: string, zone?: string): string;
-  /** Serializes as the RFC 3339 UTC (`Z`) string inside {@link json} / `JSON.stringify`. */
+  /** Serializes as {@link iso} inside {@link json} / `JSON.stringify` (a view keeps its `[zone]`). */
   toJSON(): string;
   /** The RFC 3339 UTC (`Z`) string. */
   toString(): string;
@@ -487,7 +487,7 @@ interface DateTimeFactory {
   (input: DateTimeInput): DateTime;
   /** The current instant (UTC). Removed under the deterministic profile. */
   now(): DateTime;
-  /** Parses an RFC 3339 / `YYYY-MM-DD` string, epoch millis, or a {@link DateTime}. Throws on bad input. */
+  /** Parses RFC 3339, RFC 9557 (`…[Zone]` → a zoned view), ISO 8601 basic/extended dates and date-times, epoch millis, or a {@link DateTime}. Years 0000–9999. Throws on bad input. */
   parse(input: DateTimeInput): DateTime;
   /** Builds an instant from calendar {@link DateTimeParts}, interpreted in `zone` (else UTC). */
   from(parts: DateTimeParts, zone?: string): DateTime;

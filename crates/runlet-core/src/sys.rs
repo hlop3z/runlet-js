@@ -49,10 +49,11 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use jiff::civil::{Date, DateTime, Time};
-use jiff::fmt::temporal::Pieces;
+use jiff::fmt::temporal::{Pieces, PiecesOffset, TimeZoneAnnotationKind};
 use jiff::tz::{self, AmbiguousOffset, Offset, TimeZone};
 use jiff::{SignedDuration, Span, Timestamp};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use regex::{Captures, Regex};
 use rquickjs::{Ctx, Function, Object, Value as JsValue};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -380,20 +381,33 @@ fn url_decode(data: &str) -> Result<Value, String> {
 // zone-dependent (components, boundaries, formatting), an optional IANA `zone` (UTC when absent).
 // The canonical instant is never changed by a zone — only the interpretation is.
 //
-// Range: the full civil range 0001..=9999 (and back to -9999), **including** `9999-12-31T23:59:
-// 59.999Z` — the ubiquitous "no end date" sentinel in enterprise data. jiff's `Timestamp` stops
-// ~2h short of that (it reserves room for any offset), so instants are handled as UTC
-// `civil::DateTime`s offset from the Unix epoch, and `Timestamp` is only used to look up a zone's
-// offset (see `offset_at`).
+// Standards profile (see docs/10-datetime.md): input is RFC 3339, its RFC 9557 `[zone]` extension,
+// or ISO 8601 complete calendar dates/date-times in basic or extended format; output is always
+// RFC 3339 (+ RFC 9557 suffix for a zoned view), so every output parses back to the same value.
+//
+// Range: exactly RFC 3339's — years 0000..=9999 — in UTC and in every zoned view, **including**
+// `9999-12-31T23:59:59.999Z`, the ubiquitous "no end date" sentinel in enterprise data. jiff's
+// `Timestamp` stops ~2h short of that (it reserves room for any offset), so instants are handled as
+// UTC `civil::DateTime`s offset from the Unix epoch, and `Timestamp` is only used to look up a
+// zone's offset (see `offset_at`). Precision is milliseconds; finer fractions truncate.
 
 /// The Unix epoch as a UTC civil datetime — the origin for epoch-millis ↔ civil conversion.
 const EPOCH: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
 
+/// The first representable civil datetime (RFC 3339's lower bound).
+const MIN_CIVIL: DateTime = DateTime::constant(0, 1, 1, 0, 0, 0, 0);
+
+/// The last representable civil datetime (RFC 3339's upper bound, at millisecond precision).
+const MAX_CIVIL: DateTime = DateTime::constant(9999, 12, 31, 23, 59, 59, 999_000_000);
+
 /// Nanoseconds in one millisecond.
 const NANOS_PER_MILLI: i32 = 1_000_000;
 
-/// Error for an instant outside the supported civil range.
-const OUT_OF_RANGE: &str = "timestamp out of range";
+/// Digits of fractional second jiff accepts (nanoseconds); longer RFC 3339 fractions truncate.
+const MAX_FRACTION_DIGITS: usize = 9;
+
+/// Error for an instant outside the supported range.
+const OUT_OF_RANGE: &str = "timestamp out of range (supported: years 0000-9999)";
 
 /// Error for a date/time part that does not fit (or is invalid for) the calendar.
 const PARTS_OUT_OF_RANGE: &str = "date parts are out of range";
@@ -425,22 +439,24 @@ fn now_millis() -> Result<i64, String> {
     i64::try_from(elapsed.as_millis()).map_err(|err| format!("timestamp overflow: {err}"))
 }
 
-/// Parses the `input` field (ISO string, date-only, or epoch millis) → epoch millis.
+/// Parses the `input` field (ISO string, date-only, or epoch millis) → `{ms, zone}`, where `zone` is
+/// the IANA name from an RFC 9557 suffix (the value then carries that zoned view) or `null`.
 fn datetime_parse(payload: &Value) -> Result<Value, String> {
     let input = payload
         .get("input")
         .ok_or_else(|| "missing 'input'".to_owned())?;
-    Ok(Value::from(parse_input(input)?))
+    let (ms, zone) = parse_input(input)?;
+    Ok(serde_json::json!({ "ms": ms, "zone": zone }))
 }
 
-/// Resolves a JSON value (string or number) to epoch milliseconds.
-fn parse_input(input: &Value) -> Result<i64, String> {
+/// Resolves a JSON value (string or number) to epoch milliseconds plus an optional view zone.
+fn parse_input(input: &Value) -> Result<(i64, Option<String>), String> {
     match input {
         Value::Number(num) => {
             let ms = num
                 .as_i64()
                 .ok_or_else(|| "epoch millis must be an integer".to_owned())?;
-            utc_civil(ms).map(|_dt| ms)
+            utc_civil(ms).map(|_dt| (ms, None))
         }
         Value::String(text) => parse_date_str(text),
         Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => {
@@ -449,94 +465,187 @@ fn parse_input(input: &Value) -> Result<i64, String> {
     }
 }
 
-/// Parses an RFC 3339 timestamp or a date-only `YYYY-MM-DD` → epoch milliseconds (UTC).
-/// Locale-formatted strings (e.g. `07/10/2026`) are deliberately **not** guessed — they fail here,
-/// and so does a timestamp without an offset (its instant would be ambiguous).
-fn parse_date_str(text: &str) -> Result<i64, String> {
-    let trimmed = text.trim();
-    rfc3339_normalized(trimmed)
-        .map_or_else(
-            || parse_date_only(trimmed),
-            |normalized| parse_rfc3339(&normalized),
-        )
-        .ok_or_else(|| format!("cannot parse date: '{text}'"))
-}
-
-/// Parses a bare `YYYY-MM-DD` as midnight UTC.
-fn parse_date_only(text: &str) -> Option<i64> {
-    Date::strptime("%Y-%m-%d", text)
-        .ok()
-        .and_then(|date| civil_ms(date.to_datetime(Time::midnight())).ok())
-}
-
-/// Parses a shape-checked RFC 3339 string. jiff's Temporal parser does **all** value parsing and
-/// validation (calendar dates, hour/minute/second ranges, fraction, offset, `:60` → `:59`); the
-/// pieces are combined without going through `Timestamp`, so the whole civil range is accepted.
-/// Sub-millisecond fractions truncate toward the past.
-fn parse_rfc3339(text: &str) -> Option<i64> {
-    let pieces = Pieces::parse(text).ok()?;
-    let local = pieces.date().to_datetime(pieces.time()?);
-    let offset = pieces.to_numeric_offset()?;
-    let utc = local
-        .checked_sub(SignedDuration::from_secs(i64::from(offset.seconds())))
-        .ok()?;
-    civil_ms(utc).ok()
-}
-
-/// Returns `text` with its separator and `Z` canonicalized (`T`, `Z`) when it has RFC 3339's
-/// `date-time` shape — `YYYY-MM-DD(T|t| )HH:MM:SS(.f+)?(Z|z|±HH:MM)` — else `None`.
+/// The accepted string profile, as anchored patterns over ASCII digits:
+/// - date — ISO 8601 complete calendar date, extended (`2026-07-10`) or basic (`20260710`); read
+///   as midnight UTC;
+/// - extended date-time — RFC 3339 `date-time` (separator `T`/`t`/space, `Z`/`z`/`±HH:MM`), plus
+///   ISO 8601's `,` decimal sign and `±HH` offset, plus RFC 9557 `[...]` suffixes;
+/// - basic date-time — ISO 8601 basic format throughout (`20260710T133000Z`, `±HHMM`/`±HH`).
 ///
-/// This is a character-class **allowlist only**: it never produces a value (jiff parses and
-/// validates everything — see `parse_rfc3339`), so a mistake here can only reject a string, never
-/// mis-read one. It exists because jiff's Temporal grammar is wider than RFC 3339: it also takes
-/// no-seconds times, expanded years, and `[zone]` annotations that may contradict the offset.
-fn rfc3339_normalized(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let tail = bytes.get(19..)?;
-    if !(rfc3339_head(bytes) && rfc3339_tail(tail)) {
-        return None;
-    }
-    let mut normalized = text.to_owned();
-    normalized.replace_range(10..11, "T");
-    if normalized.ends_with('z') {
-        let _: Option<char> = normalized.pop();
-        normalized.push('Z');
-    }
-    Some(normalized)
+/// Mixed basic/extended strings (forbidden by ISO 8601), reduced precision (`2026-07`, `13:30`),
+/// expanded years, week/ordinal dates and offset-less date-times all fail to match. These patterns
+/// only gate and capture text: jiff parses and validates every value (see `parse_canonical`).
+const DATE_PATTERN: &str = concat!(
+    "^(?P<y>[0-9]{4})",
+    "(?:-(?P<mo>[0-9]{2})-(?P<d>[0-9]{2})|(?P<bmo>[0-9]{2})(?P<bd>[0-9]{2}))$",
+);
+
+/// Extended-format date-time; see [`DATE_PATTERN`].
+const EXTENDED_PATTERN: &str = concat!(
+    "^(?P<y>[0-9]{4})-(?P<mo>[0-9]{2})-(?P<d>[0-9]{2})",
+    "[Tt ](?P<h>[0-9]{2}):(?P<mi>[0-9]{2}):(?P<s>[0-9]{2})(?:[.,](?P<f>[0-9]+))?",
+    "(?:(?P<z>[Zz])|(?P<sign>[+-])(?P<oh>[0-9]{2})(?::(?P<om>[0-9]{2}))?)",
+    r"(?P<sfx>(?:\[[^\[\]]+\])*)$",
+);
+
+/// Basic-format date-time; see [`DATE_PATTERN`].
+const BASIC_PATTERN: &str = concat!(
+    "^(?P<y>[0-9]{4})(?P<mo>[0-9]{2})(?P<d>[0-9]{2})",
+    "[Tt](?P<h>[0-9]{2})(?P<mi>[0-9]{2})(?P<s>[0-9]{2})(?:[.,](?P<f>[0-9]+))?",
+    "(?:(?P<z>[Zz])|(?P<sign>[+-])(?P<oh>[0-9]{2})(?P<om>[0-9]{2})?)$",
+);
+
+/// The compiled profile patterns (date, extended, basic), or `None` if any failed to compile —
+/// then every string is rejected (fail closed; `datetime_profile_tests::patterns_compile` guards).
+fn profile_patterns() -> Option<&'static [Regex; 3]> {
+    static PATTERNS: OnceLock<Option<[Regex; 3]>> = OnceLock::new();
+    PATTERNS
+        .get_or_init(|| {
+            Some([
+                Regex::new(DATE_PATTERN).ok()?,
+                Regex::new(EXTENDED_PATTERN).ok()?,
+                Regex::new(BASIC_PATTERN).ok()?,
+            ])
+        })
+        .as_ref()
 }
 
-/// True when `bytes` starts with `YYYY-MM-DD(T|t| )HH:MM:SS`.
-fn rfc3339_head(bytes: &[u8]) -> bool {
-    const SHAPE: &[u8; 19] = b"dddd-dd-ddTdd:dd:dd";
-    bytes.get(..SHAPE.len()).is_some_and(|head| {
-        SHAPE.iter().zip(head).all(|(want, got)| match want {
-            b'd' => got.is_ascii_digit(),
-            b'T' => matches!(got, b'T' | b't' | b' '),
-            other => got == other,
-        })
+/// Parses a datetime string per the profile above → epoch millis + optional RFC 9557 view zone.
+/// Locale-formatted strings (e.g. `07/10/2026`) are deliberately **not** guessed.
+fn parse_date_str(text: &str) -> Result<(i64, Option<String>), String> {
+    let cannot = || format!("cannot parse date: '{text}'");
+    let trimmed = text.trim();
+    let [date, extended, basic] = profile_patterns().ok_or_else(cannot)?;
+    if let Some(caps) = date.captures(trimmed) {
+        let ms = canonical_date(&caps)
+            .and_then(|canonical| Pieces::parse(&canonical).ok().map(|pieces| pieces.date()))
+            .and_then(|day| civil_ms(day.to_datetime(Time::midnight())).ok())
+            .ok_or_else(cannot)?;
+        return Ok((ms, None));
+    }
+    let canonical = extended
+        .captures(trimmed)
+        .or_else(|| basic.captures(trimmed))
+        .and_then(|caps| canonical_date_time(&caps))
+        .ok_or_else(cannot)?;
+    parse_canonical(&canonical, &cannot)
+}
+
+/// Rebuilds a captured extended or basic date as `YYYY-MM-DD` (pure reshaping of digits).
+fn canonical_date(caps: &Captures<'_>) -> Option<String> {
+    let month = caps.name("mo").or_else(|| caps.name("bmo"))?;
+    let day = caps.name("d").or_else(|| caps.name("bd"))?;
+    Some(format!(
+        "{}-{}-{}",
+        caps.name("y")?.as_str(),
+        month.as_str(),
+        day.as_str()
+    ))
+}
+
+/// Rebuilds captured date-time text as canonical RFC 3339/9557 (`YYYY-MM-DDTHH:MM:SS[.f]` then `Z`
+/// or `±HH:MM`, then any suffix). Pure reshaping of the captured digits — no value is interpreted.
+fn canonical_date_time(caps: &Captures<'_>) -> Option<String> {
+    let offset = match caps.name("sign") {
+        Some(sign) => {
+            let minutes = caps.name("om").map_or("00", |om| om.as_str());
+            format!("{}{}:{minutes}", sign.as_str(), caps.name("oh")?.as_str())
+        }
+        None => "Z".to_owned(),
+    };
+    let fraction = caps.name("f").map_or_else(String::new, |digits| {
+        let all = digits.as_str();
+        format!(".{}", all.get(..MAX_FRACTION_DIGITS).unwrap_or(all))
+    });
+    let suffix = caps.name("sfx").map_or("", |sfx| sfx.as_str());
+    Some(format!(
+        "{}-{}-{}T{}:{}:{}{fraction}{offset}{suffix}",
+        caps.name("y")?.as_str(),
+        caps.name("mo")?.as_str(),
+        caps.name("d")?.as_str(),
+        caps.name("h")?.as_str(),
+        caps.name("mi")?.as_str(),
+        caps.name("s")?.as_str(),
+    ))
+}
+
+/// Parses a canonical RFC 3339/9557 string. jiff's Temporal parser does **all** value parsing and
+/// validation (calendar dates, hour/minute/second ranges, offsets, `:60` → `:59`, RFC 9557 suffix
+/// syntax, rejecting unknown critical `[!...]` tags); the pieces are combined without going through
+/// `Timestamp`, so the whole range is accepted. Sub-millisecond fractions truncate toward the past.
+///
+/// RFC 9557 zone suffix: the zone becomes the value's view. It is held to the strict reading of the
+/// RFC — a numeric offset that disagrees with the zone at that instant is rejected, critical or not
+/// — except that `Z`/`-00:00` mean "local offset unknown", so the zone alone decides the view.
+/// Numeric-offset suffixes (`[+08:45]`) are rejected: a view is always an IANA zone.
+fn parse_canonical(
+    canonical: &str,
+    cannot: &dyn Fn() -> String,
+) -> Result<(i64, Option<String>), String> {
+    let pieces = Pieces::parse(canonical).map_err(|_err| cannot())?;
+    let local = pieces.date().to_datetime(pieces.time().ok_or_else(cannot)?);
+    let piece_offset = pieces.offset().ok_or_else(cannot)?;
+    let offset = piece_offset.to_numeric_offset();
+    // The instant is computed only once the offset that applies is known (see the zone branch).
+    let instant_at = |applied: Offset| {
+        local
+            .checked_sub(SignedDuration::from_secs(i64::from(applied.seconds())))
+            .map_err(|_err| cannot())
+            .and_then(|utc| civil_ms(utc).map_err(|_err| cannot()))
+    };
+    let Some(annotation) = pieces.time_zone_annotation() else {
+        return Ok((instant_at(offset)?, None));
+    };
+    let TimeZoneAnnotationKind::Named(annotated) = annotation.kind() else {
+        return Err(format!(
+            "{}: numeric-offset zone suffixes are not supported; use an IANA zone name",
+            cannot()
+        ));
+    };
+    let name = annotated.as_str();
+    let tz = parse_zone(name)?;
+    if is_unknown_local_offset(piece_offset) {
+        // The instant is stated outright; the zone only decides the view.
+        let ms = instant_at(offset)?;
+        let _: (DateTime, Offset) = local_at(ms, &tz)?;
+        return Ok((ms, Some(name.to_owned())));
+    }
+    let exact = zone_offset_matching(&tz, local, offset).ok_or_else(|| {
+        format!(
+            "{}: offset {} does not match zone '{name}' at that local time",
+            cannot(),
+            rfc3339_offset(offset.seconds()),
+        )
+    })?;
+    let zoned_ms = instant_at(exact)?;
+    let _: (DateTime, Offset) = local_at(zoned_ms, &tz)?;
+    Ok((zoned_ms, Some(name.to_owned())))
+}
+
+/// The offset `tz` can have at wall-clock `local` that the string's `offset` denotes: equal to it,
+/// or — for historic local-mean-time offsets with seconds, which RFC 3339 cannot express — equal
+/// to it once rounded to the minute the way [`rfc3339_offset`] renders it (Temporal's rule). The
+/// zone's exact offset is returned so the instant round-trips exactly. `None` → inconsistent
+/// (including a local time that falls in a gap, which no offset of the zone can produce).
+fn zone_offset_matching(tz: &TimeZone, local: DateTime, offset: Offset) -> Option<Offset> {
+    let candidates = match tz.to_ambiguous_timestamp(local).offset() {
+        AmbiguousOffset::Unambiguous { offset: only } => [Some(only), None],
+        AmbiguousOffset::Fold { before, after } => [Some(before), Some(after)],
+        AmbiguousOffset::Gap { .. } => [None, None],
+    };
+    candidates.into_iter().flatten().find(|candidate| {
+        *candidate == offset
+            || rounded_offset_minutes(candidate.seconds()).checked_mul(60) == Some(offset.seconds())
     })
 }
 
-/// True when `tail` is an optional `.f+` fraction followed by `Z`/`z` or a `±HH:MM` offset.
-fn rfc3339_tail(tail: &[u8]) -> bool {
-    let rest = match tail.strip_prefix(b".") {
-        Some(fraction) => {
-            let digits = fraction
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .count();
-            if digits == 0 {
-                return false;
-            }
-            fraction.get(digits..).unwrap_or_default()
-        }
-        None => tail,
-    };
-    match rest {
-        [b'Z' | b'z'] => true,
-        [b'+' | b'-', hour_hi, hour_lo, b':', min_hi, min_lo] => [hour_hi, hour_lo, min_hi, min_lo]
-            .iter()
-            .all(|byte| byte.is_ascii_digit()),
+/// RFC 3339 §4.3 / RFC 9557 §2: `Z` and `-00:00` state the UTC instant while leaving the local
+/// offset unknown, so they never conflict with a zone suffix.
+fn is_unknown_local_offset(offset: PiecesOffset) -> bool {
+    match offset {
+        PiecesOffset::Zulu => true,
+        PiecesOffset::Numeric(numeric) => numeric.offset() == Offset::UTC && numeric.is_negative(),
+        // Any offset form a future jiff adds is treated as known — the strict side.
         _ => false,
     }
 }
@@ -560,7 +669,11 @@ fn datetime_from(payload: &Value) -> Result<Value, String> {
     let time =
         Time::new(hour, minute, second, nanos).map_err(|_err| PARTS_OUT_OF_RANGE.to_owned())?;
     let tz = resolve_zone(payload)?;
-    Ok(Value::from(from_local(&tz, date.to_datetime(time))?))
+    Ok(Value::from(from_local(
+        &tz,
+        date.to_datetime(time),
+        Gap::Reject,
+    )?))
 }
 
 /// Narrows a date/time part to the width jiff's constructors take.
@@ -585,28 +698,50 @@ fn part_u32(parts: &Value, key: &str, default: u32) -> Result<u32, String> {
     })
 }
 
-/// Shifts a `ms` instant by `months` (calendar months, end-of-month-clamped) then `fixed_ms`
-/// (fixed-length units the JS side already summed and signed). Overflow → error.
-///
-/// `months` carries years too (`years*12 + months`, signed); calendar shift runs first (larger
-/// units), then the fixed offset — matching Luxon/Temporal ordering. The month shift is done on
-/// the UTC civil datetime and clamps to the last valid day (Jan 31 + 1 month → Feb 28/29).
+/// Shifts `{ms, zone?}` by `months` and `days` on the view's **local calendar** (wall-clock time
+/// kept; months first, end-of-month-clamped: Jan 31 + 1 month → Feb 28/29), then by `fixed_ms` of
+/// exact elapsed time — the ISO 8601 / RFC 5545 duration semantics Temporal's `ZonedDateTime.add`
+/// implements. A calendar result that lands in a DST gap moves forward by the gap; one in a fold
+/// takes the earlier instant (RFC 5545 / Temporal "compatible"). Without a zone the calendar is
+/// UTC's. `months` carries years (`years*12 + months`), `days` carries weeks; all signed. Overflow
+/// or leaving the supported range → error.
 fn datetime_add(payload: &Value) -> Result<Value, String> {
-    let base = utc_civil(field_i64(payload, "ms")?)?;
+    let ms = field_i64(payload, "ms")?;
     let months = field_i64(payload, "months")?;
+    let days = field_i64(payload, "days")?;
     let fixed_ms = field_i64(payload, "fixed_ms")?;
-    let span = Span::new()
-        .try_months(months)
-        .map_err(|_err| "month arithmetic overflow".to_owned())?;
-    let shifted = base
-        .checked_add(span)
-        .map_err(|_err| "datetime arithmetic overflow".to_owned())?;
-    let out = civil_ms(shifted)?
+    let calendar_ms = if months == 0 && days == 0 {
+        // No calendar step: never re-resolve the wall clock (a fold's later instant must stay put).
+        ms
+    } else {
+        let tz = resolve_zone(payload)?;
+        let (local, _offset) = local_at(ms, &tz)?;
+        let span = Span::new()
+            .try_months(months)
+            .map_err(|_err| "month arithmetic overflow".to_owned())?
+            .try_days(days)
+            .map_err(|_err| "day arithmetic overflow".to_owned())?;
+        let shifted = local
+            .checked_add(span)
+            .map_err(|_err| "datetime arithmetic overflow".to_owned())?;
+        from_local(&tz, shifted, Gap::MoveForward)
+            .map_err(|_err| "datetime arithmetic overflow".to_owned())?
+    };
+    let out = calendar_ms
         .checked_add(fixed_ms)
         .ok_or_else(|| "datetime arithmetic overflow".to_owned())?;
     // Confirm the result stays representable so downstream formatting can't fail.
     let _: DateTime = utc_civil(out).map_err(|_err| "datetime arithmetic overflow".to_owned())?;
     Ok(Value::from(out))
+}
+
+/// What to do when a local wall-clock time falls in a DST gap (does not exist in the zone).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gap {
+    /// Fail — the caller named a time that does not exist (`from`).
+    Reject,
+    /// Read it with the pre-transition offset, i.e. move forward by the gap (arithmetic results).
+    MoveForward,
 }
 
 /// Returns the full calendar-component bundle for a `ms` instant, resolved in the optional `zone`
@@ -652,7 +787,11 @@ fn datetime_boundary(payload: &Value, end: bool) -> Result<Value, String> {
         Ok(Time::midnight())
     }
     .map_err(|_err| "invalid boundary time".to_owned())?;
-    Ok(Value::from(from_local(&tz, target.to_datetime(time))?))
+    Ok(Value::from(from_local(
+        &tz,
+        target.to_datetime(time),
+        Gap::Reject,
+    )?))
 }
 
 /// The boundary calendar date for `unit` (start, or end when `end`), given the local date.
@@ -707,18 +846,18 @@ fn quarter_boundary(date: Date, end: bool) -> Result<Date, String> {
     })
 }
 
-/// Formats a `ms` instant as an RFC 3339 string — `Z` in UTC (no `zone`), else the zone's offset
-/// (`+00:00` for an explicit UTC zone). Fractional seconds appear only when non-zero, as 3 digits.
+/// Formats a `ms` instant as RFC 3339 — `Z` in UTC (no `zone`); for a zone, its offset plus the
+/// RFC 9557 `[zone]` suffix, so the view survives a round trip through `parse`. Fractional seconds
+/// appear only when non-zero, as 3 digits. The range guarantees a 4-digit year.
 fn datetime_iso(payload: &Value) -> Result<Value, String> {
     let ms = field_i64(payload, "ms")?;
     let zone = payload.get("zone").and_then(Value::as_str);
     let tz = zone.map_or(Ok(TimeZone::UTC), parse_zone)?;
     let (local, utc_offset) = local_at(ms, &tz)?;
-    let offset = if zone.is_some() {
-        rfc3339_offset(utc_offset.seconds())
-    } else {
-        "Z".to_owned()
-    };
+    let offset = zone.map_or_else(
+        || "Z".to_owned(),
+        |name| format!("{}[{name}]", rfc3339_offset(utc_offset.seconds())),
+    );
     let millis = local.millisecond();
     let fraction = if millis == 0 {
         String::new()
@@ -726,8 +865,8 @@ fn datetime_iso(payload: &Value) -> Result<Value, String> {
         format!(".{millis:03}")
     };
     Ok(Value::String(format!(
-        "{}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}{offset}",
-        rfc3339_year(local.year()),
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}{offset}",
+        local.year(),
         local.month(),
         local.day(),
         local.hour(),
@@ -736,21 +875,24 @@ fn datetime_iso(payload: &Value) -> Result<Value, String> {
     )))
 }
 
-/// A zero-padded 4-digit year; negative years keep their sign (`-0005`).
-fn rfc3339_year(year: i16) -> String {
-    if year < 0 {
-        format!("{year:05}")
-    } else {
-        format!("{year:04}")
-    }
+/// Renders a UTC offset as `±HH:MM`, rounding any sub-minute remainder (historic LMT offsets,
+/// which RFC 3339 cannot express) to the nearest minute, half away from zero.
+fn rfc3339_offset(seconds: i32) -> String {
+    let minutes = rounded_offset_minutes(seconds);
+    let sign = if minutes < 0 { '-' } else { '+' };
+    let magnitude = minutes.unsigned_abs();
+    format!("{sign}{:02}:{:02}", magnitude / 60, magnitude % 60)
 }
 
-/// Renders a UTC offset as `±HH:MM`, rounding any sub-minute remainder (historic LMT offsets) to
-/// the nearest minute.
-fn rfc3339_offset(seconds: i32) -> String {
-    let sign = if seconds < 0 { '-' } else { '+' };
-    let total_minutes = seconds.unsigned_abs().saturating_add(30) / 60;
-    format!("{sign}{:02}:{:02}", total_minutes / 60, total_minutes % 60)
+/// A UTC offset in whole minutes, rounded half away from zero (`+00:09:21` → `+9`).
+fn rounded_offset_minutes(seconds: i32) -> i32 {
+    let magnitude =
+        i32::try_from(seconds.unsigned_abs().saturating_add(30) / 60).unwrap_or(i32::MAX);
+    if seconds < 0 {
+        magnitude.saturating_neg()
+    } else {
+        magnitude
+    }
 }
 
 /// Formats `{ms, pattern, zone?}` with a locale-neutral numeric token dialect (`YYYY MM DD HH mm ss
@@ -821,17 +963,29 @@ fn utc_civil(ms: i64) -> Result<DateTime, String> {
     EPOCH
         .checked_add(SignedDuration::from_millis(ms))
         .map_err(|_err| OUT_OF_RANGE.to_owned())
+        .and_then(supported)
+}
+
+/// Passes `civil` through when it lies within the supported range (years 0000..=9999).
+fn supported(civil: DateTime) -> Result<DateTime, String> {
+    if (MIN_CIVIL..=MAX_CIVIL).contains(&civil) {
+        Ok(civil)
+    } else {
+        Err(OUT_OF_RANGE.to_owned())
+    }
 }
 
 /// A UTC civil datetime → epoch millis, flooring any sub-millisecond part (toward the past, so
-/// pre-1970 instants round the same way as post-1970 ones).
+/// pre-1970 instants round the same way as post-1970 ones) **before** the range check, so the last
+/// millisecond of 9999 with extra fraction digits is still in range.
 fn civil_ms(utc: DateTime) -> Result<i64, String> {
-    EPOCH
+    let ms = EPOCH
         .duration_until(utc)
         .as_nanos()
         .checked_div_euclid(i128::from(NANOS_PER_MILLI))
-        .and_then(|ms| i64::try_from(ms).ok())
-        .ok_or_else(|| OUT_OF_RANGE.to_owned())
+        .and_then(|floored| i64::try_from(floored).ok())
+        .ok_or_else(|| OUT_OF_RANGE.to_owned())?;
+    utc_civil(ms).map(|_dt| ms)
 }
 
 /// The local civil datetime and UTC offset of instant `ms` in `tz`.
@@ -839,7 +993,8 @@ fn local_at(ms: i64, tz: &TimeZone) -> Result<(DateTime, Offset), String> {
     let offset = offset_at(tz, ms)?;
     let local = utc_civil(ms)?
         .checked_add(SignedDuration::from_secs(i64::from(offset.seconds())))
-        .map_err(|_err| OUT_OF_RANGE.to_owned())?;
+        .map_err(|_err| OUT_OF_RANGE.to_owned())
+        .and_then(supported)?;
     Ok((local, offset))
 }
 
@@ -894,13 +1049,15 @@ fn is_known_zone_name(name: &str) -> bool {
         .contains(name)
 }
 
-/// Localizes a civil datetime into `tz` and returns its epoch millis, taking the earliest instant
-/// for a fold (DST fall-back) and erroring on a gap (a local time that does not exist).
-fn from_local(tz: &TimeZone, local: DateTime) -> Result<i64, String> {
-    let offset = match tz.to_ambiguous_timestamp(local).offset() {
+/// Localizes a civil datetime into `tz` and returns its epoch millis. A fold (DST fall-back)
+/// takes the earlier instant; a gap (a local time that does not exist) follows `gap`.
+fn from_local(tz: &TimeZone, local: DateTime, gap: Gap) -> Result<i64, String> {
+    let offset = match tz.to_ambiguous_timestamp(supported(local)?).offset() {
         AmbiguousOffset::Unambiguous { offset } => offset,
-        // The pre-transition offset is the larger one on a fall-back, i.e. the earlier instant.
+        // The pre-transition offset is the larger one on a fall-back, i.e. the earlier instant; on
+        // a spring-forward it is the smaller one, which reads the missing time as later.
         AmbiguousOffset::Fold { before, .. } => before,
+        AmbiguousOffset::Gap { before, .. } if gap == Gap::MoveForward => before,
         AmbiguousOffset::Gap { .. } => {
             return Err("local time does not exist in the given zone".to_owned());
         }
@@ -928,4 +1085,131 @@ fn divmod(value: u64, unit: u64) -> Result<(u64, u64), String> {
         .checked_rem(unit)
         .ok_or_else(|| "duration overflow".to_owned())?;
     Ok((quot, rem))
+}
+
+#[cfg(test)]
+mod datetime_profile_tests {
+    //! Property tests for the `datetime` domain, driven through `datetime_dispatch` directly: the
+    //! central guarantee is that **every string `iso` emits parses back to the same value** — the
+    //! same instant, and for a zoned view the same zone — across the whole supported range, many
+    //! zones (half-hour, 45-minute, 30-minute-DST, negative-DST, +14/-11, historic LMT), and every
+    //! DST transition of a year.
+
+    use super::{datetime_dispatch, profile_patterns};
+    use serde_json::{Value, json};
+
+    /// `0000-01-01T00:00:00Z`.
+    const MIN_MS: i64 = -62_167_219_200_000;
+    /// `9999-12-31T23:59:59.999Z`.
+    const MAX_MS: i64 = 253_402_300_799_999;
+    /// One day of milliseconds — zoned views within this of an edge may leave the range.
+    const DAY_MS: i64 = 86_400_000;
+
+    const ZONES: [&str; 16] = [
+        "UTC",
+        "Asia/Tokyo",
+        "America/New_York",
+        "Europe/Paris",
+        "Europe/London",
+        "Europe/Dublin",
+        "Australia/Lord_Howe",
+        "Asia/Kolkata",
+        "Asia/Kathmandu",
+        "America/St_Johns",
+        "Pacific/Chatham",
+        "Pacific/Kiritimati",
+        "Pacific/Pago_Pago",
+        "Africa/Casablanca",
+        "America/Sao_Paulo",
+        "Antarctica/Troll",
+    ];
+
+    fn iso(ms: i64, zone: Option<&str>) -> Result<String, String> {
+        let payload = match zone {
+            Some(name) => json!({ "ms": ms, "zone": name }),
+            None => json!({ "ms": ms }),
+        };
+        datetime_dispatch("iso", &payload).map(|out| out.as_str().unwrap().to_owned())
+    }
+
+    fn parse(text: &str) -> Result<(i64, Option<String>), String> {
+        let out = datetime_dispatch("parse", &json!({ "input": text }))?;
+        let zone = match &out["zone"] {
+            Value::String(name) => Some(name.clone()),
+            _ => None,
+        };
+        Ok((out["ms"].as_i64().unwrap(), zone))
+    }
+
+    /// splitmix64 — a fixed-seed generator so failures reproduce.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn instant(&mut self) -> i64 {
+            let span = u64::try_from(MAX_MS - MIN_MS + 1).unwrap();
+            MIN_MS + i64::try_from(self.next() % span).unwrap()
+        }
+    }
+
+    /// Asserts the round-trip guarantee for one instant: UTC output, its ISO 8601 basic-format
+    /// rewrite, and every zone's RFC 9557 output (and its suffix-less RFC 3339 prefix, where the
+    /// offset has no seconds) all parse back exactly.
+    fn assert_round_trips(ms: i64) {
+        let utc = iso(ms, None).unwrap();
+        assert_eq!(parse(&utc), Ok((ms, None)), "UTC {utc}");
+        let basic = utc.replace(['-', ':'], "");
+        assert_eq!(parse(&basic), Ok((ms, None)), "basic {basic}");
+        for zone in ZONES {
+            match iso(ms, Some(zone)) {
+                Ok(text) => {
+                    assert_eq!(parse(&text), Ok((ms, Some(zone.to_owned()))), "{text}");
+                }
+                Err(err) => assert!(
+                    (ms < MIN_MS + DAY_MS || ms > MAX_MS - DAY_MS) && err.contains("out of range"),
+                    "{ms} in {zone}: {err}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn patterns_compile() {
+        assert!(profile_patterns().is_some());
+    }
+
+    #[test]
+    fn edges_round_trip() {
+        for ms in [MIN_MS, MIN_MS + 1, -1, 0, 1, MAX_MS - 1, MAX_MS] {
+            assert_round_trips(ms);
+        }
+        assert!(iso(MIN_MS - 1, None).is_err() && iso(MAX_MS + 1, None).is_err());
+    }
+
+    #[test]
+    fn random_instants_round_trip() {
+        let mut rng = Rng(0x5EED_DA7E);
+        for _ in 0..4_000 {
+            assert_round_trips(rng.instant());
+        }
+    }
+
+    /// Every half hour of 2026 (both DST transitions everywhere, including both occurrences of each
+    /// fold) plus every 15 minutes across Europe/Paris's pre-1911 LMT era boundary.
+    #[test]
+    fn dst_and_lmt_transitions_round_trip() {
+        let start_2026 = 1_767_225_600_000_i64;
+        for step in 0..17_520_i64 {
+            assert_round_trips(start_2026 + step * 1_800_000);
+        }
+        let paris_1911 = -1_855_958_901_000_i64; // 1911-03-11 (LMT → WET), ± 2 days
+        for step in -192..192_i64 {
+            assert_round_trips(paris_1911 + step * 900_000);
+        }
+    }
 }

@@ -30,6 +30,7 @@ hex.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 percent-encoding.workspace = true
+regex.workspace = true
 rust_decimal.workspace = true
 # Jinja2 templating engine backing the always-on `$std.template` value-util (template.rs). Pure
 # Rust (single required dep: `serde`), no C, no `ring` — stays in the deterministic-only
