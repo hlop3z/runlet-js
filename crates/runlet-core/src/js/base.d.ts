@@ -479,8 +479,13 @@ interface DateTime {
    * unchanged, even on a weekend. `n` must be an integer with `|n| <= 100000`.
    */
   add_business_days(n: number, cal?: BusinessCalendar): DateTime;
-  /** Business days of `cal` in the half-open range `[min, max)` of the two dates, both taken in this value's view zone; negative when `other` is earlier. */
-  business_days_between(other: DateTimeInput, cal?: BusinessCalendar): number;
+  /**
+   * Business days of `cal` in the half-open range `[min, max)` of the two dates; negative when
+   * `other` is earlier. This value's date is taken in its view zone. A {@link PlainDate} or a
+   * date-only string (`"2026-07-17"` / `"20260717"`) is used as that calendar date directly; a
+   * datetime, epoch ms or date-time string is mapped to its date in this value's view zone.
+   */
+  business_days_between(other: DateTimeInput | PlainDate, cal?: BusinessCalendar): number;
   /** Compares by instant: `-1` if `this < other`, `0` if equal, `1` if greater. */
   cmp(other: DateTimeInput): number;
   /** `this === other` by instant. */
@@ -557,7 +562,7 @@ interface PlainDateDelta {
 /**
  * An immutable calendar day (year, month, day) with no time and no zone. A date is a calendar day,
  * a datetime is an instant: convert explicitly with {@link PlainDate.to_datetime} / {@link DateTime.to_date};
- * comparing the two throws. Years 0000–9999.
+ * comparing the two throws (`eq: cannot mix a date and a datetime`). Years 0000–9999.
  *
  * @example
  * const d = $std.datetime.date("2024-01-31").add({ months: 1 }); // 2024-02-29 (clamped)

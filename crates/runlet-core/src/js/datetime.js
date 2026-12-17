@@ -35,6 +35,9 @@
     return self._parts;
   }
 
+  // A date is a calendar day, a datetime an instant: mixing them throws, in both directions.
+  var MIXED = "cannot mix a date and a datetime";
+
   // Epoch millis of another operand: a datetime value, an integer epoch-millis number, or a date
   // string (parsed, never coerced). Anything else throws rather than silently becoming NaN.
   // `method` is the calling method's name; every error starts with it.
@@ -47,7 +50,7 @@
         throw new Error(text.indexOf(method + ":") === 0 ? text : method + ": " + text);
       }
     }
-    if (other instanceof PlainDate) throw new Error("cannot compare a datetime with a date");
+    if (other instanceof PlainDate) throw new Error(method + ": " + MIXED);
     throw new Error(method + ": expected a datetime, epoch ms or date string");
   }
 
@@ -224,12 +227,22 @@
     if (to === from) return this; // n = 0: the receiver unchanged, even on a weekend
     return this.add({ days: to.diff_in(from, "days") });
   };
-  // Both operands map to dates in this value's view zone.
+  // The receiver maps to its date in its view zone. `other` that already is a calendar date — a
+  // PlainDate or a date-only string ("YYYY-MM-DD" / "YYYYMMDD") — is used as that date directly:
+  // read as an instant it would be UTC midnight, the day before west of UTC. A datetime, epoch ms
+  // or date-time string maps to its date in the receiver's view zone.
   DateTime.prototype.business_days_between = function (other, cal) {
     var method = "business_days_between";
-    var p = { ms: msOf(other, method) };
-    if (this.zone !== undefined) p.zone = this.zone;
-    var otherDate = new PlainDate(callDate(method, "of_instant", p));
+    var otherDate = isPlainDate(other) ? other : undefined;
+    if (otherDate === undefined && typeof other === "string") {
+      var res = JSON.parse(__sys("date", "parse", JSON.stringify({ input: other })));
+      if (res && !res.error) otherDate = new PlainDate(res.v);
+    }
+    if (otherDate === undefined) {
+      var p = { ms: msOf(other, method) };
+      if (this.zone !== undefined) p.zone = this.zone;
+      otherDate = new PlainDate(callDate(method, "of_instant", p));
+    }
     return this.to_date().business_days_between(otherDate, cal);
   };
 
@@ -297,7 +310,7 @@
       // Rust messages say "date: …"; outside the date constructor the caller's method leads.
       if (method !== "date" && msg.indexOf("date:") === 0) msg = method + msg.slice("date".length);
       var own = msg.indexOf(method + ":") === 0 || msg.indexOf("format:") === 0 ||
-        msg.indexOf("cannot compare") === 0 || msg.indexOf("date:") === 0;
+        msg.indexOf("date:") === 0;
       throw new Error(own ? msg : method + ": " + msg);
     }
     return res.v;
@@ -313,7 +326,7 @@
   // refused, never truncated.
   function dateOf(x, method) {
     if (isPlainDate(x)) return x.d;
-    if (isDateTime(x)) throw new Error("cannot compare a date with a datetime");
+    if (isDateTime(x)) throw new Error(method + ": " + MIXED);
     if (typeof x === "string") return callDate(method, "parse", { input: x });
     throw new Error(method + ": expected a date or date string");
   }

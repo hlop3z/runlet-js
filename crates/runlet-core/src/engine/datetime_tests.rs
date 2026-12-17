@@ -747,8 +747,8 @@ fn plain_date_rejections() {
         "\"dt\":\"date: expected a calendar date",
         "\"hours\":\"add: a date has no time units\"",
         "\"mins\":\"sub: a date has no time units\"",
-        "\"eq\":\"cannot compare a date with a datetime\"",
-        "\"eqRev\":\"cannot compare a datetime with a date\"",
+        "\"eq\":\"eq: cannot mix a date and a datetime\"",
+        "\"eqRev\":\"eq: cannot mix a date and a datetime\"",
         "\"fmt\":\"format: a date has no time tokens\"",
         "\"over\":\"add: ",
         "\"unit\":\"start_of: ",
@@ -1068,6 +1068,8 @@ fn diff_span_errors() {
              mixed: msg(() => t.diff_span(d)), \
              dmixed: msg(() => d.diff_span(t)), \
              dinMixed: msg(() => d.diff_in(t, 'days')), \
+             tdiff: msg(() => t.diff(d)), \
+             tdinMixed: msg(() => t.diff_in(d, 'days')), \
              tdin: msg(() => t.diff_in(t, 'decades')), \
            }); }",
     );
@@ -1077,9 +1079,11 @@ fn diff_span_errors() {
         "\"dinunit\":\"diff_in: unknown unit 'hours'\"",
         "\"badStr\":\"diff_span: ",
         "\"dbadStr\":\"diff_span: ",
-        "\"mixed\":\"cannot compare a datetime with a date\"",
-        "\"dmixed\":\"cannot compare a date with a datetime\"",
-        "\"dinMixed\":\"cannot compare a date with a datetime\"",
+        "\"mixed\":\"diff_span: cannot mix a date and a datetime\"",
+        "\"dmixed\":\"diff_span: cannot mix a date and a datetime\"",
+        "\"dinMixed\":\"diff_in: cannot mix a date and a datetime\"",
+        "\"tdiff\":\"diff: cannot mix a date and a datetime\"",
+        "\"tdinMixed\":\"diff_in: cannot mix a date and a datetime\"",
         "\"tdin\":\"diff_in: unknown unit 'decades'\"",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
@@ -1185,7 +1189,6 @@ fn business_calendar_rejections() {
              calType: msg(() => d.add_business_days(1, 5)), \
              calTypeT: msg(() => t.is_business_day('x')), \
              mixD: msg(() => d.business_days_between(t)), \
-             mixT: msg(() => t.business_days_between(d)), \
              badOther: msg(() => d.business_days_between(5)), \
              badOtherT: msg(() => t.business_days_between('nope')), \
              zeroCal: msg(() => d.add_business_days(0, { weekend: [8] })), \
@@ -1207,8 +1210,7 @@ fn business_calendar_rejections() {
         "\"dtHol\":\"business calendar: date: expected a calendar date (YYYY-MM-DD), got a date-time\"",
         "\"calType\":\"add_business_days: calendar must be an object\"",
         "\"calTypeT\":\"is_business_day: calendar must be an object\"",
-        "\"mixD\":\"cannot compare a date with a datetime\"",
-        "\"mixT\":\"cannot compare a datetime with a date\"",
+        "\"mixD\":\"business_days_between: cannot mix a date and a datetime\"",
         "\"badOther\":\"business_days_between: expected a date or date string\"",
         "\"zeroCal\":\"business calendar: weekend must be distinct ISO weekdays 1-7\"",
         "\"typo\":\"add_business_days: unknown calendar key 'holiday'\"",
@@ -1229,6 +1231,37 @@ fn business_calendar_rejections() {
         out.contains("\"badOtherT\":\"business_days_between: "),
         "{out}"
     );
+}
+
+/// On a datetime, `business_days_between` takes a date or a date-only string as that calendar date
+/// directly (never as UTC midnight re-viewed in the zone, which is the day before west of UTC);
+/// a datetime, epoch ms or date-time string maps to its date in the receiver's view zone.
+#[test]
+fn datetime_business_days_between_takes_calendar_dates() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const ny = D.parse('2026-07-10T15:00:00Z').in_zone('America/New_York'); \
+           return json({ \
+             str: ny.business_days_between('2026-07-17'), \
+             basic: ny.business_days_between('20260717'), \
+             date: ny.business_days_between(D.date('2026-07-17')), \
+             dt: ny.business_days_between('2026-07-17T15:00:00Z'), \
+             ms: ny.business_days_between(D.parse('2026-07-17T15:00:00Z').epoch_ms()), \
+             back: ny.business_days_between(D.date('2026-07-03')), \
+             hol: ny.business_days_between('2026-07-17', { holidays: ['2026-07-13'] }) }); }",
+    );
+    for expected in [
+        "\"str\":5",
+        "\"basic\":5",
+        "\"date\":5",
+        "\"dt\":5",
+        "\"ms\":5",
+        "\"back\":-5",
+        "\"hol\":4",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
 }
 
 /// A business-day result landing in a DST gap moves forward (the `add({days})` rule). Africa/Cairo

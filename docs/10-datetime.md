@@ -201,7 +201,11 @@ The same three methods work on a date and on a `datetime`:
 - On a `datetime` the calendar date is taken in its **view zone** (`in_zone`), and the
   **wall-clock time is kept**: 11:00 on Friday + 1 business day is 11:00 on the next business
   day. If that time does not exist (a DST gap), it moves forward, as `add({ days })` does.
-  `business_days_between` takes both dates in this value's view zone.
+  `business_days_between` takes this value's date in its view zone. Its `other` may be a date
+  or a date-only string (`"2026-07-17"`), used as that calendar date as-is; a `datetime`, epoch
+  ms or date-time string is mapped to its date in this value's view zone. So
+  `D.parse("2026-07-10T15:00:00Z").in_zone("America/New_York").business_days_between("2026-07-17")`
+  is `5`, the same as with `D.date("2026-07-17")`.
 - Starting on a weekend or a holiday steps to the next business day when `n > 0` and to the
   previous one when `n < 0`: Saturday + 1 is Monday, Saturday − 1 is Friday.
 - `add_business_days(0)` returns the value **unchanged**, even on a weekend.
@@ -283,7 +287,7 @@ date("2026-03-09").diff_in("2026-03-08", "days"); // 1  (calendar days, no zone 
 
 A `date` has `diff_span(other, unit?)` with `years|months|weeks|days` and `diff_in(other, unit)`
 with the same units; a time unit throws `diff_span: unknown unit 'hours'`. Mixing a date and a
-`datetime` throws (`cannot compare a date with a datetime`).
+`datetime` throws (`diff_span: cannot mix a date and a datetime`).
 
 > 🚫 There's no "is it in the past?" helper on purpose — that would secretly read the clock.
 > Compare against `$std.datetime.now()` yourself when you mean "now".
@@ -333,8 +337,9 @@ json({ due: d }, null); // { "due": "2026-07-10" }
 - `date("2026-07-10T00:00:00Z")` throws. A string with a time or offset is not a date, and
   nothing is ever cut off silently. Leading/trailing spaces throw too.
 - `format` takes `YYYY YY MM DD`; `HH`, `mm`, `ss`, `SSS` throw.
-- Comparing a date with a `datetime` throws (`cannot compare a date with a datetime`), in both
-  directions.
+- Comparing a date with a `datetime` throws, in both directions, with the method's name first
+  (`eq: cannot mix a date and a datetime`). The one exception is `business_days_between` on a
+  `datetime`, which takes a date as its calendar date (see business days above).
 
 Convert on purpose, naming the zone, because one instant is different days in different places:
 
