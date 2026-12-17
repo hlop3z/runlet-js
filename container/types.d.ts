@@ -472,6 +472,85 @@ interface DateTime {
   toJSON(): string;
   /** The RFC 3339 UTC (`Z`) string. */
   toString(): string;
+  /**
+   * The calendar date this instant falls on, in `zone` (else this view's zone, else UTC). Explicit
+   * on purpose: the same instant is a different date in different zones.
+   * @example $std.datetime("2026-07-10T02:00:00Z").to_date("America/New_York").iso(); // "2026-07-09"
+   */
+  to_date(zone?: string): PlainDate;
+}
+
+/** A value accepted where a {@link PlainDate} is expected: a `YYYY-MM-DD` / `YYYYMMDD` string,
+ * `{ year, month, day }`, or a {@link PlainDate}. A string with a time or offset throws. */
+type PlainDateInput = string | { year: number; month: number; day: number } | PlainDate;
+
+/** The period unit for {@link PlainDate.start_of} / {@link PlainDate.end_of}. Weeks start Monday (ISO). */
+type PlainDateUnit = "week" | "month" | "quarter" | "year";
+
+/** A shift for {@link PlainDate.add} / {@link PlainDate.sub}: calendar units only (integers). A clock key throws. */
+interface PlainDateDelta {
+  years?: number;
+  months?: number;
+  weeks?: number;
+  days?: number;
+}
+
+/**
+ * An immutable calendar day (year, month, day) with no time and no zone. A date is a calendar day,
+ * a datetime is an instant: convert explicitly with {@link to_datetime} / {@link DateTime.to_date};
+ * comparing the two throws. Years 0000–9999.
+ *
+ * @example
+ * const d = $std.datetime.date("2024-01-31").add({ months: 1 }); // 2024-02-29 (clamped)
+ */
+interface PlainDate {
+  /** Calendar year (e.g. `2026`). */
+  year(): number;
+  /** Month, 1–12. */
+  month(): number;
+  /** Day of month, 1–31. */
+  day(): number;
+  /** ISO weekday: 1 = Monday … 7 = Sunday. */
+  weekday(): number;
+  /** Calendar quarter, 1–4. */
+  quarter(): number;
+  /** Day of the year, 1–366. */
+  day_of_year(): number;
+  /** ISO-8601 week `{ week, week_year }`. */
+  iso_week(): IsoWeek;
+  /** Number of days in this date's month (28–31). */
+  days_in_month(): number;
+  /** Adds calendar units (months/years clamp to the end of the month). A clock key throws. */
+  add(delta: PlainDateDelta): PlainDate;
+  /** Subtracts calendar units. A clock key throws. */
+  sub(delta: PlainDateDelta): PlainDate;
+  /** The first day of the week (Monday), month, quarter or year. */
+  start_of(unit: PlainDateUnit): PlainDate;
+  /** The last day of the week (Sunday), month, quarter or year. */
+  end_of(unit: PlainDateUnit): PlainDate;
+  /** Three-way compare with a date or date string: `-1`, `0` or `1`. Throws for a {@link DateTime}. */
+  cmp(other: PlainDate | string): number;
+  eq(other: PlainDate | string): boolean;
+  lt(other: PlainDate | string): boolean;
+  lte(other: PlainDate | string): boolean;
+  gt(other: PlainDate | string): boolean;
+  gte(other: PlainDate | string): boolean;
+  /** `lo <= this <= hi` (inclusive). */
+  is_between(lo: PlainDate | string, hi: PlainDate | string): boolean;
+  /**
+   * Midnight (or `time`, `"HH:mm"` / `"HH:mm:ss"`) on this date in `zone` (else UTC), as a
+   * {@link DateTime} (a zoned view when `zone` is given). A DST gap moves forward; a fold takes the
+   * earlier time.
+   */
+  to_datetime(zone?: string, time?: string): DateTime;
+  /** The canonical `YYYY-MM-DD` string; parses back to the same date. */
+  iso(): string;
+  /** Formats with the numeric tokens `YYYY YY MM DD`; a clock token (`HH mm ss SSS`) throws. */
+  format(pattern: string): string;
+  /** Serializes as {@link iso} inside {@link json} / `JSON.stringify`. */
+  toJSON(): string;
+  /** The `YYYY-MM-DD` string. */
+  toString(): string;
 }
 
 /**
@@ -491,6 +570,8 @@ interface DateTimeFactory {
   parse(input: DateTimeInput): DateTime;
   /** Builds an instant from calendar {@link DateTimeParts}, interpreted in `zone` (else UTC). */
   from(parts: DateTimeParts, zone?: string): DateTime;
+  /** Builds a calendar {@link PlainDate} (no time, no zone) from `YYYY-MM-DD`, `YYYYMMDD`, `{ year, month, day }` or a date. A string with a time or offset throws. */
+  date(input: PlainDateInput): PlainDate;
 }
 
 /** Date-time factory (immutable UTC instants + zoned views). Always available. */

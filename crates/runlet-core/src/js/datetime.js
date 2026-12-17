@@ -41,6 +41,7 @@
     if (isDateTime(other)) return other.ms;
     if (typeof other === "number" && Number.isInteger(other)) return other;
     if (typeof other === "string") return parse(other).ms;
+    if (other instanceof PlainDate) throw new Error("cannot compare a datetime with a date");
     throw new Error("datetime: expected a datetime, epoch ms or date string");
   }
 
@@ -183,6 +184,124 @@
   DateTime.prototype.__order_key = function () { return this.ms; };
   DateTime.prototype.__id_key = function () { return call("iso", { ms: this.ms }); };
 
+  // ---- calendar dates (no time, no zone) --------------------------------
+  // A PlainDate is a canonical `YYYY-MM-DD` string `d`. A date is a calendar day, a datetime is an
+  // instant: they never mix implicitly — convert with `to_datetime(zone)` / `to_date(zone)`.
+  // All date math is served by the Rust `date` domain.
+  function callDate(method, op, payload) {
+    var res = JSON.parse(__sys("date", op, JSON.stringify(payload)));
+    if (res && res.error) {
+      var msg = String(res.error);
+      var own = msg.indexOf(method + ":") === 0 || msg.indexOf("date:") === 0 ||
+        msg.indexOf("format:") === 0 || msg.indexOf("cannot compare") === 0;
+      throw new Error(own ? msg : method + ": " + msg);
+    }
+    return res.v;
+  }
+
+  function PlainDate(d) {
+    Object.defineProperty(this, "d", { value: d }); // read-only, like a DateTime's memoized parts
+  }
+
+  function isPlainDate(x) { return x instanceof PlainDate; }
+
+  // The canonical `YYYY-MM-DD` of a date operand: a PlainDate or a date string. A DateTime is
+  // refused, never truncated.
+  function dateOf(x) {
+    if (isPlainDate(x)) return x.d;
+    if (isDateTime(x)) throw new Error("cannot compare a date with a datetime");
+    if (typeof x === "string") return callDate("date", "parse", { input: x });
+    throw new Error("date: expected a date or date string");
+  }
+
+  function dateParts(self) {
+    if (self._parts === undefined) {
+      Object.defineProperty(self, "_parts", { value: callDate("parts", "parts", { d: self.d }) });
+    }
+    return self._parts;
+  }
+
+  var DATE_CLOCK_KEYS = ["hours", "minutes", "seconds", "ms"];
+  function dateShifted(self, delta, sign, method) {
+    var x = delta || {};
+    var i;
+    for (i = 0; i < DATE_CLOCK_KEYS.length; i++) {
+      if (x[DATE_CLOCK_KEYS[i]] !== undefined) throw new Error(method + ": a date has no time units");
+    }
+    var keys = ["years", "months", "weeks", "days"];
+    for (i = 0; i < keys.length; i++) {
+      var v = x[keys[i]];
+      if (v !== undefined && !Number.isSafeInteger(v)) {
+        throw new Error(method + ": " + keys[i] + " must be an integer");
+      }
+    }
+    return new PlainDate(callDate(method, "add", {
+      d: self.d, months: sign * monthsOf(x), days: sign * daysOf(x),
+    }));
+  }
+  PlainDate.prototype.add = function (delta) { return dateShifted(this, delta, 1, "add"); };
+  PlainDate.prototype.sub = function (delta) { return dateShifted(this, delta, -1, "sub"); };
+
+  PlainDate.prototype.year = function () { return dateParts(this).year; };
+  PlainDate.prototype.month = function () { return dateParts(this).month; };
+  PlainDate.prototype.day = function () { return dateParts(this).day; };
+  PlainDate.prototype.weekday = function () { return dateParts(this).weekday; }; // ISO 1=Mon…7=Sun
+  PlainDate.prototype.quarter = function () { return dateParts(this).quarter; };
+  PlainDate.prototype.day_of_year = function () { return dateParts(this).day_of_year; };
+  PlainDate.prototype.iso_week = function () { return dateParts(this).iso_week; };
+  PlainDate.prototype.days_in_month = function () { return dateParts(this).days_in_month; };
+
+  PlainDate.prototype.start_of = function (unit) {
+    return new PlainDate(callDate("start_of", "start_of", { d: this.d, unit: unit }));
+  };
+  PlainDate.prototype.end_of = function (unit) {
+    return new PlainDate(callDate("end_of", "end_of", { d: this.d, unit: unit }));
+  };
+
+  // Canonical strings are zero-padded (years 0000–9999), so string order is chronological order.
+  PlainDate.prototype.cmp = function (o) {
+    var a = this.d, b = dateOf(o);
+    return a < b ? -1 : a > b ? 1 : 0;
+  };
+  PlainDate.prototype.eq = function (o) { return this.cmp(o) === 0; };
+  PlainDate.prototype.lt = function (o) { return this.cmp(o) < 0; };
+  PlainDate.prototype.lte = function (o) { return this.cmp(o) <= 0; };
+  PlainDate.prototype.gt = function (o) { return this.cmp(o) > 0; };
+  PlainDate.prototype.gte = function (o) { return this.cmp(o) >= 0; };
+  PlainDate.prototype.is_between = function (a, b) { return this.gte(a) && this.lte(b); };
+
+  // Midnight (or `time`, "HH:mm[:ss]") on this date in `zone` (else UTC). A DST gap moves forward;
+  // a fold takes the earlier time. The result is a zoned view when a zone is given.
+  PlainDate.prototype.to_datetime = function (zone, time) {
+    var p = { d: this.d };
+    if (zone !== undefined) p.zone = zone;
+    if (time !== undefined) p.time = time;
+    return new DateTime(callDate("to_datetime", "to_instant", p), zone);
+  };
+
+  PlainDate.prototype.iso = function () { return this.d; };
+  PlainDate.prototype.format = function (pattern) {
+    return callDate("format", "format", { d: this.d, pattern: String(pattern) });
+  };
+  PlainDate.prototype.toJSON = function () { return this.d; };
+  PlainDate.prototype.toString = function () { return this.d; };
+  PlainDate.prototype.__order_key = function () { return this.d; };
+  PlainDate.prototype.__id_key = function () { return this.d; };
+
+  // The calendar date this instant falls on in `zone` (else this view's zone, else UTC).
+  DateTime.prototype.to_date = function (zone) {
+    var z = zone !== undefined ? zone : this.zone;
+    var p = { ms: this.ms };
+    if (z !== undefined) p.zone = z;
+    return new PlainDate(callDate("to_date", "of_instant", p));
+  };
+
+  function date(input) {
+    if (isPlainDate(input)) return input;
+    if (isDateTime(input)) throw new Error("date: a datetime is not a date; use to_date(zone)");
+    return new PlainDate(callDate("date", "parse", { input: input }));
+  }
+
   // ---- factory ----------------------------------------------------------
   function parse(input) {
     if (isDateTime(input)) return new DateTime(input.ms); // canonicalize: drop any view zone
@@ -204,5 +323,6 @@
   make.now = now;
   make.parse = parse;
   make.from = from;
+  make.date = date;
   $std.datetime = make;
 })();

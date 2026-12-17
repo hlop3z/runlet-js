@@ -473,6 +473,16 @@ fn deterministic_profile_removes_only_now() {
     );
     assert!(out.contains("\"stillParses\":2026"), "{out}");
     assert!(out.contains("\"arithmetic\":11"), "{out}");
+    let out = run_profiled(
+        "function handler() { \
+               return json({ date: typeof $std.datetime.date, \
+                 toDate: typeof $std.datetime.parse('2026-07-10').to_date, \
+                 iso: $std.datetime.date('2026-07-10').add({ days: 1 }).iso() }); }",
+        Profile::Deterministic,
+    );
+    assert!(out.contains("\"date\":\"function\""), "{out}");
+    assert!(out.contains("\"toDate\":\"function\""), "{out}");
+    assert!(out.contains("\"iso\":\"2026-07-11\""), "{out}");
 }
 
 /// Under the full profile `$std.datetime.now` is present and returns a value.
@@ -587,4 +597,131 @@ fn add_business_days_pinned() {
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
     }
+}
+
+/// `$std.datetime.date` builds calendar dates: components, clamped arithmetic, JSON, format, compare.
+#[test]
+fn plain_date_basics() {
+    let out = run_script(
+        "function handler() { \
+           const date = $std.datetime.date; \
+           return json({ \
+             wd: date('2026-07-10').weekday(), \
+             clamp: date('2024-01-31').add({months:1}).iso(), \
+             d: date('2026-07-10'), \
+             fmt: date('2026-07-10').format('DD/MM/YYYY'), \
+             lt: date('2026-07-10').lt('2026-07-11'), \
+             rt: date(date('2026-07-10').iso()).eq(date('2026-07-10')), \
+             obj: date({year:2026,month:7,day:10}).iso(), \
+             sub: date('2026-07-10').sub({weeks:1}).iso(), \
+             eom: date('2026-07-10').end_of('month').iso(), \
+             btw: date('2026-07-10').is_between('2026-07-01', '2026-07-31'), \
+             parts: [date('2026-07-10').year(), date('2026-07-10').quarter(), \
+                     date('2026-07-10').day_of_year(), date('2026-07-10').days_in_month()] }); }",
+    );
+    for expected in [
+        "\"wd\":5",
+        "\"clamp\":\"2024-02-29\"",
+        "\"d\":\"2026-07-10\"",
+        "\"fmt\":\"10/07/2026\"",
+        "\"lt\":true",
+        "\"rt\":true",
+        "\"obj\":\"2026-07-10\"",
+        "\"sub\":\"2026-07-03\"",
+        "\"eom\":\"2026-07-31\"",
+        "\"btw\":true",
+        "\"parts\":[2026,3,191,31]",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// Dates and datetimes convert only explicitly, in a named zone.
+#[test]
+fn plain_date_conversions() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           return json({ \
+             ny: D.parse('2026-07-10T02:00:00Z').in_zone('America/New_York').to_date().iso(), \
+             utc: D.parse('2026-07-10T02:00:00Z').to_date().iso(), \
+             tokyo: D.date('2026-07-10').to_datetime('Asia/Tokyo').iso(), \
+             gap: D.date('2026-03-08').to_datetime('America/New_York', '02:30').iso(), \
+             zoneArg: D.parse('2026-07-10T02:00:00Z').to_date('Asia/Tokyo').iso(), \
+             mid: D.date('2026-07-10').to_datetime().iso() }); }",
+    );
+    for expected in [
+        "\"ny\":\"2026-07-09\"",
+        "\"utc\":\"2026-07-10\"",
+        "\"tokyo\":\"2026-07-10T00:00:00+09:00[Asia/Tokyo]\"",
+        "\"gap\":\"2026-03-08T03:30:00-04:00[America/New_York]\"",
+        "\"zoneArg\":\"2026-07-10\"",
+        "\"mid\":\"2026-07-10T00:00:00Z\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// Mixing a date with a datetime, a time on a date, or a bad input throws a method-prefixed error.
+#[test]
+fn plain_date_rejections() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           return json({ \
+             dt: msg(() => D.date('2026-07-10T00:00:00Z')), \
+             hours: msg(() => D.date('2026-07-10').add({hours:1})), \
+             mins: msg(() => D.date('2026-07-10').sub({minutes:1})), \
+             eq: msg(() => D.date('2026-07-10').eq(D.parse('2026-07-10'))), \
+             eqRev: msg(() => D.parse('2026-07-10').eq(D.date('2026-07-10'))), \
+             fmt: msg(() => D.date('2026-07-10').format('HH')), \
+             over: msg(() => D.date('9999-12-31').add({days:1})), \
+             unit: msg(() => D.date('2026-07-10').start_of('day')), \
+             num: msg(() => D.date('2026-07-10').lt(5)), \
+             bad: msg(() => D.date(5)), \
+             zone: msg(() => D.date('2026-07-10').to_datetime('Nope/Zone')), \
+             ws: msg(() => D.date(' 2026-07-10')), \
+             frac: msg(() => D.date('2026-07-10').add({days:1.5})) }); }",
+    );
+    for expected in [
+        "\"dt\":\"date: expected a calendar date",
+        "\"hours\":\"add: a date has no time units\"",
+        "\"mins\":\"sub: a date has no time units\"",
+        "\"eq\":\"cannot compare a date with a datetime\"",
+        "\"eqRev\":\"cannot compare a datetime with a date\"",
+        "\"fmt\":\"format: a date has no time tokens\"",
+        "\"over\":\"add: ",
+        "\"unit\":\"start_of: ",
+        "\"num\":\"date: expected a date or date string",
+        "\"bad\":\"date: ",
+        "\"ws\":\"date: cannot parse",
+        "\"frac\":\"add: ",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(out.contains("\"zone\":\""), "{out}");
+    assert!(!out.contains("no throw"), "{out}");
+}
+
+/// A date is an immutable value, orders and groups like its ISO string, and survives `list` verbs.
+#[test]
+fn plain_date_immutable_and_sortable() {
+    let out = run_script(
+        "function handler() { \
+           const date = $std.datetime.date; \
+           const a = date('2026-07-10'); \
+           try { a.d = '2000-01-01'; } catch (e) { } \
+           a.add({days:1}); \
+           return json({ same: a.iso(), unchanged: a.d, \
+             sorted: $std.list([date('2026-07-12'), date('2026-07-10'), date('2026-07-10')]).unique().sort_by().to_array(), \
+             str: String(a)}); }",
+    );
+    assert!(out.contains("\"same\":\"2026-07-10\""), "{out}");
+    assert!(out.contains("\"unchanged\":\"2026-07-10\""), "{out}");
+    assert!(out.contains("\"str\":\"2026-07-10\""), "{out}");
+    assert!(
+        out.contains("\"sorted\":[\"2026-07-10\",\"2026-07-12\"]"),
+        "{out}"
+    );
 }
