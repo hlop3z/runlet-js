@@ -163,7 +163,7 @@ pub(crate) fn raw_null_ref() -> &'static RawValue {
 /// can't be parsed.
 ///
 /// Secrets need no output scrubbing: their plaintext never enters JS — it stays
-/// Rust-side as opaque handles (see `sys.rs`), so a script can only ever return the
+/// Rust-side as opaque handles (see `runlet-core`'s `sys/mod.rs`), so a script can only ever return the
 /// `"[secret:NAME]"` placeholder, never the value. The `{data,error}` borrow stays
 /// zero-copy.
 pub(crate) fn success_response(

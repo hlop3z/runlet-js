@@ -503,6 +503,7 @@ mod tests {
                 })
                 .collect();
             let out = call("parse", &json!({ "input": text }));
+            // Always true: the real check is that `call` returned at all (did not panic).
             assert!(out.is_ok() || out.is_err());
         }
     }

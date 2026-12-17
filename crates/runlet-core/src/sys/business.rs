@@ -175,7 +175,9 @@ fn is(payload: &Value) -> Result<Value, String> {
 
 /// `count {a, b, weekend?, holidays?}` → the business days in `[min(a, b), max(a, b))`, negative
 /// when `b < a`. Full weeks are multiplied, the < 7-day remainder is walked by weekday, and the
-/// non-weekend holidays inside the range are subtracted, so the cost is O(7 + h), never the span.
+/// non-weekend holidays inside the range (found by binary search in the sorted list) are
+/// subtracted, so a count costs O(log h + 7 + holidays-in-range), never the span — plus the
+/// O(h log h) calendar build (`Calendar::from_payload` sorts the holidays) on every call.
 fn count(payload: &Value) -> Result<Value, String> {
     let cal = Calendar::from_payload(payload)?;
     let first = field_date(payload, "a")?;

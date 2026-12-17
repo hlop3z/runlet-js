@@ -247,7 +247,9 @@ D.parse("2026-07-10T13:00:00Z").diff_span("2026-07-08T00:00:00Z").iso; // "P2DT1
 - `largest_unit` is `years|months|weeks|days|hours|minutes|seconds|ms` (default `days`); the
   smallest unit is always the millisecond. Any other unit throws `diff_span: unknown unit '…'`.
 - Every field carries the sign. `iso` is the ISO 8601 duration: `"PT0S"` for zero, a leading `-`
-  when negative, milliseconds as a fraction of the seconds (`"PT1.5S"`).
+  when negative, milliseconds as a fraction of the seconds (`"PT1.5S"`). With `largest_unit`
+  `"weeks"` it can mix weeks and days (`"P1W2D"`): valid for Temporal and for runlet's own `add`,
+  but a strict ISO 8601:2004 parser accepts `W` only on its own.
 - **It round-trips on the same calendar:** adding `span.iso` to `other` **viewed in this value's
   zone** gives back exactly `this` (property-tested): `D.parse(other).in_zone(zone).add(span.iso)`,
   or plain `D.parse(other).add(span.iso)` when this value has no view. Only the receiver's zone

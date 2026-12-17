@@ -1,6 +1,6 @@
 # Calendar precision for business scripts: design
 
-**Status:** proposed · **Date:** 2026-12-16 · **Plan:** `docs/superpowers/plans/2026-12-16-calendar-precision.md`
+**Status:** implemented (PRs #6–#9 + phase 5) · **Date:** 2026-12-16 · **Plan:** `docs/superpowers/plans/2026-12-16-calendar-precision.md`
 
 ## Problem
 

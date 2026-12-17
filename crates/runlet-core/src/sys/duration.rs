@@ -179,6 +179,7 @@ mod tests {
                 })
                 .collect();
             let out = parse(&text);
+            // Always true: the real check is that `parse` returned at all (did not panic).
             assert!(out.is_ok() || out.is_err());
         }
     }

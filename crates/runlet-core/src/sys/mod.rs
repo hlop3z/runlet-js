@@ -6,8 +6,9 @@
 //!
 //! Date/time is **not** here: it lives in the first-class top-level `$std.datetime`
 //! value-util (`js/datetime.js`), whose calendar/timezone math is served by the
-//! `datetime` domain in this same `__sys` bridge (see the `-- datetime` section
-//! below). The crypto surface is grouped under `$std.crypto`.
+//! `datetime`, `date`, `duration` and `business` domains of this same `__sys` bridge
+//! (submodules `sys/datetime.rs`, `sys/date.rs`, `sys/duration.rs`, `sys/business.rs`).
+//! The crypto surface is grouped under `$std.crypto`.
 //!
 //! FFI: every op crosses the boundary as `__sys(domain, op, payload_json)` and
 //! returns `{"v": <result>}` on success or `{"error": <message>}` on failure
