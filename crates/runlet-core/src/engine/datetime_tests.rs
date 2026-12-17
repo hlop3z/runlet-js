@@ -1006,3 +1006,21 @@ fn diff_span_errors() {
         assert!(out.contains(expected), "{expected}: {out}");
     }
 }
+
+/// The round trip holds on the receiver's calendar only: `other` must be viewed in the receiver's
+/// zone before adding `span.iso`. On another calendar (here UTC) a DST day misses by an hour.
+#[test]
+fn diff_span_round_trips_on_receiver_calendar() {
+    let out = run_script(
+        "function handler() { const D = $std.datetime; \
+           const t = D.parse('2026-03-09T00:00:00-04:00').in_zone('America/New_York'); \
+           const other = D.parse('2026-03-08T00:00:00-05:00'); \
+           const span = t.diff_span(other, 'days'); \
+           return json({ iso: span.iso, \
+             same: other.in_zone('America/New_York').add(span.iso).eq(t), \
+             utc: other.add(span.iso).eq(t) }); }",
+    );
+    assert!(out.contains("\"iso\":\"P1D\""), "{out}");
+    assert!(out.contains("\"same\":true"), "{out}");
+    assert!(out.contains("\"utc\":false"), "{out}");
+}

@@ -418,7 +418,8 @@ re-proposes them without knowing why they went.
   keep wall-clock time, clock units exact, gap → forward, fold → earlier); `from` rejects a gap.
   `diff_span` (both types) is jiff `until` (`ZonedDateTime` on a view, civil UTC `DateTime`
   without one, `Date` for a `PlainDate`), whose intermediate resolution matches `add`, so
-  `other.add(span.iso) == this` (property-tested, `diff_span_round_trips`). A zoned `diff_span`
+  `other.in_zone(this.zone).add(span.iso) == this` on the receiver's calendar (property-tested,
+  `diff_span_round_trips`; `other`'s own zone is ignored, so the claim needs the same calendar). A zoned `diff_span`
   in the last days of 9999 errors (jiff `Timestamp` range), never clamps. The Feb 29 anniversary
   rule (a year completes on Mar 1 in a common year) is pinned by `feb29_anniversary_rule`.
   Historic LMT offsets with seconds render minute-rounded and, with a `[Zone]` suffix, parse back

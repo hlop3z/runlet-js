@@ -338,8 +338,9 @@ type SpanUnit = "years" | "months" | "weeks" | "days" | "hours" | "minutes" | "s
 
 /**
  * A calendar difference `this - other`, from {@link DateTime.diff_span} / {@link PlainDate.diff_span}
- * (jiff / Temporal `until`). Every field carries the sign. Invariant: `other.add(span.iso)` equals
- * `this`.
+ * (jiff / Temporal `until`). Every field carries the sign. Invariant, on the receiver's calendar:
+ * `other` viewed in the receiver's zone (no view for a plain value or a {@link PlainDate}), plus
+ * `span.iso`, equals `this`. `other`'s own zone is ignored.
  */
 interface Span {
   /** `-1`, `0` or `1`. */
@@ -451,7 +452,7 @@ interface DateTime {
   diff(other: DateTimeInput): DateTimeDiff;
   /** The signed count of whole `unit`s in `this - other` (truncated toward zero; `days` are 24 h). `months` / `years` are the calendar component of {@link diff_span}. */
   diff_in(other: DateTimeInput, unit: DateTimeDiffUnit): number;
-  /** The calendar difference `this - other` with `largest_unit` (default `"days"`) as its largest unit, on this view's zone calendar (UTC without a view). `other.add(span.iso)` gives back this instant. */
+  /** The calendar difference `this - other` with `largest_unit` (default `"days"`) as its largest unit, on this view's zone calendar (UTC without a view); `other`'s own zone is ignored, so `a.diff_span(b)` and `b.diff_span(a)` can differ beyond the sign when their views differ. On the same calendar it round-trips: `datetime(other).in_zone(zone).add(span.iso)` equals this instant, where `zone` is this view's zone (plain `datetime(other).add(span.iso)` without a view). */
   diff_span(other: DateTimeInput, largest_unit?: SpanUnit): Span;
   /** The first instant of the `unit` containing this value (in the view zone; weeks start Monday). */
   start_of(unit: DateTimeUnit): DateTime;

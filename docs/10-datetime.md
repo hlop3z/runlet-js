@@ -200,7 +200,13 @@ D.parse("2026-07-10T13:00:00Z").diff_span("2026-07-08T00:00:00Z").iso; // "P2DT1
   smallest unit is always the millisecond. Any other unit throws `diff_span: unknown unit '…'`.
 - Every field carries the sign. `iso` is the ISO 8601 duration: `"PT0S"` for zero, a leading `-`
   when negative, milliseconds as a fraction of the seconds (`"PT1.5S"`).
-- **It round-trips:** `other.add(span.iso)` gives back exactly `this` (property-tested).
+- **It round-trips on the same calendar:** adding `span.iso` to `other` **viewed in this value's
+  zone** gives back exactly `this` (property-tested): `D.parse(other).in_zone(zone).add(span.iso)`,
+  or plain `D.parse(other).add(span.iso)` when this value has no view. Only the receiver's zone
+  counts — `other`'s zone is ignored — so `a.diff_span(b)` and `b.diff_span(a)` can differ by more
+  than the sign when their views differ. Adding the span on a *different* calendar can miss: in the
+  DST example below, the New York span is `P1D`, but `D.parse("2026-03-08T00:00:00-05:00").add("P1D")`
+  (UTC calendar) is 24 hours later, one hour past `t`.
 - The rules are JavaScript Temporal's `until`: whole months first (Jan 31 → Mar 31 is 2 months),
   then days; on a timezone **view** the calendar is that zone's, so calendar days follow the wall
   clock and the rest is exact time.
