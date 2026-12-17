@@ -55,8 +55,10 @@ use uuid::Uuid;
 
 use crate::sandbox;
 
+mod date;
 mod datetime;
 
+use date::date_dispatch;
 use datetime::datetime_dispatch;
 
 /// Per-request runtime-stdlib context: operator-supplied env + secrets (both opt-in).
@@ -197,6 +199,7 @@ fn dispatch(domain: &str, op: &str, payload: &str, secrets: &SecretStore) -> Res
         serde_json::from_str(payload).map_err(|err| format!("invalid payload: {err}"))?;
     match domain {
         "crypto" => crypto_dispatch(op, &parsed, secrets),
+        "date" => date_dispatch(op, &parsed),
         "datetime" => datetime_dispatch(op, &parsed),
         other => Err(format!("unknown sys domain: '{other}'")),
     }

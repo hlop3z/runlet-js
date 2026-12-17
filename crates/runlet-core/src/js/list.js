@@ -78,6 +78,11 @@
     if (Decimal && Decimal._Dec && oa instanceof Decimal._Dec && ob instanceof Decimal._Dec) {
       return oa.cmp(ob);
     }
+    // Keys of different types (a date's string vs a datetime's number) have no meaningful order.
+    // null/undefined keep their native placement.
+    if (oa !== null && oa !== undefined && ob !== null && ob !== undefined && typeof oa !== typeof ob) {
+      throw new Error("sort: cannot order values of different types");
+    }
     return oa < ob ? -1 : oa > ob ? 1 : 0;
   }
 

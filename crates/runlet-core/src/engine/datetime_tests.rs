@@ -473,6 +473,16 @@ fn deterministic_profile_removes_only_now() {
     );
     assert!(out.contains("\"stillParses\":2026"), "{out}");
     assert!(out.contains("\"arithmetic\":11"), "{out}");
+    let out = run_profiled(
+        "function handler() { \
+               return json({ date: typeof $std.datetime.date, \
+                 toDate: typeof $std.datetime.parse('2026-07-10').to_date, \
+                 iso: $std.datetime.date('2026-07-10').add({ days: 1 }).iso() }); }",
+        Profile::Deterministic,
+    );
+    assert!(out.contains("\"date\":\"function\""), "{out}");
+    assert!(out.contains("\"toDate\":\"function\""), "{out}");
+    assert!(out.contains("\"iso\":\"2026-07-11\""), "{out}");
 }
 
 /// Under the full profile `$std.datetime.now` is present and returns a value.
@@ -524,8 +534,67 @@ fn invalid_operands_throw() {
     assert!(!out.contains("no error"), "{out}");
     assert!(!out.contains("\"eq\":\"\""), "{out}");
     for key in ["lt", "cmp", "diff"] {
-        let needle = format!("\"{key}\":\"datetime: expected");
+        let needle = format!("\"{key}\":\"{key}: expected a datetime");
         assert!(out.contains(&needle), "{key}: {out}");
+    }
+}
+
+/// Errors start with the calling method; unknown delta keys and non-string patterns throw; `null`
+/// is the same as an omitted zone.
+#[test]
+fn method_prefixed_errors_and_strict_inputs() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           const d = D.date('2026-07-10'); const t = D.parse('2026-07-10T02:00:00Z'); \
+           return json({ \
+             time: msg(() => d.to_datetime('UTC', '25:00')), \
+             zoneNum: msg(() => d.to_datetime(5)), \
+             timeNum: msg(() => d.to_datetime('UTC', 5)), \
+             toDateNum: msg(() => t.to_date(5)), \
+             zone: msg(() => d.to_datetime('Nope/Zone')), \
+             lt: msg(() => d.lt(5)), \
+             ltBad: msg(() => d.lt('bad')), \
+             ctor: msg(() => D.date('bad')), \
+             addDay: msg(() => t.add({day: 1})), \
+             subDay: msg(() => t.sub({day: 1})), \
+             dAddDay: msg(() => d.add({day: 1})), \
+             dSubMonth: msg(() => d.sub({month: 1})), \
+             dClock: msg(() => d.add({hours: 1})), \
+             fmtU: msg(() => t.format()), \
+             fmtN: msg(() => t.format(5)), \
+             dFmtU: msg(() => d.format()), \
+             dFmtN: msg(() => d.format(5)), \
+             nullDate: D.parse('2026-07-10T02:00:00Z').in_zone('America/New_York') \
+               .to_date(null).iso(), \
+             nullDt: d.to_datetime(null).iso(), \
+             allKeys: t.add({years:1, months:1, weeks:1, days:1, hours:1, minutes:1, seconds:1, ms:1}).iso() \
+           }); }",
+    );
+    for expected in [
+        "\"time\":\"to_datetime: invalid time '25:00'",
+        "\"zoneNum\":\"to_datetime: zone must be a string\"",
+        "\"timeNum\":\"to_datetime: time must be a string\"",
+        "\"toDateNum\":\"to_date: zone must be a string\"",
+        "\"zone\":\"to_datetime: ",
+        "\"lt\":\"lt: expected a date or date string\"",
+        "\"ltBad\":\"lt: cannot parse",
+        "\"ctor\":\"date: cannot parse",
+        "\"addDay\":\"add: unknown unit 'day'\"",
+        "\"subDay\":\"sub: unknown unit 'day'\"",
+        "\"dAddDay\":\"add: unknown unit 'day'\"",
+        "\"dSubMonth\":\"sub: unknown unit 'month'\"",
+        "\"dClock\":\"add: a date has no time units\"",
+        "\"fmtU\":\"format: pattern must be a string\"",
+        "\"fmtN\":\"format: pattern must be a string\"",
+        "\"dFmtU\":\"format: pattern must be a string\"",
+        "\"dFmtN\":\"format: pattern must be a string\"",
+        "\"nullDate\":\"2026-07-09\"",
+        "\"nullDt\":\"2026-07-10T00:00:00Z\"",
+        "\"allKeys\":\"2027-08-18T03:01:01.001Z\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
     }
 }
 
@@ -587,4 +656,159 @@ fn add_business_days_pinned() {
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
     }
+}
+
+/// `$std.datetime.date` builds calendar dates: components, clamped arithmetic, JSON, format, compare.
+#[test]
+fn plain_date_basics() {
+    let out = run_script(
+        "function handler() { \
+           const date = $std.datetime.date; \
+           return json({ \
+             wd: date('2026-07-10').weekday(), \
+             clamp: date('2024-01-31').add({months:1}).iso(), \
+             d: date('2026-07-10'), \
+             fmt: date('2026-07-10').format('DD/MM/YYYY'), \
+             lt: date('2026-07-10').lt('2026-07-11'), \
+             rt: date(date('2026-07-10').iso()).eq(date('2026-07-10')), \
+             obj: date({year:2026,month:7,day:10}).iso(), \
+             sub: date('2026-07-10').sub({weeks:1}).iso(), \
+             eom: date('2026-07-10').end_of('month').iso(), \
+             btw: date('2026-07-10').is_between('2026-07-01', '2026-07-31'), \
+             parts: [date('2026-07-10').year(), date('2026-07-10').quarter(), \
+                     date('2026-07-10').day_of_year(), date('2026-07-10').days_in_month()] }); }",
+    );
+    for expected in [
+        "\"wd\":5",
+        "\"clamp\":\"2024-02-29\"",
+        "\"d\":\"2026-07-10\"",
+        "\"fmt\":\"10/07/2026\"",
+        "\"lt\":true",
+        "\"rt\":true",
+        "\"obj\":\"2026-07-10\"",
+        "\"sub\":\"2026-07-03\"",
+        "\"eom\":\"2026-07-31\"",
+        "\"btw\":true",
+        "\"parts\":[2026,3,191,31]",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// Dates and datetimes convert only explicitly, in a named zone.
+#[test]
+fn plain_date_conversions() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           return json({ \
+             ny: D.parse('2026-07-10T02:00:00Z').in_zone('America/New_York').to_date().iso(), \
+             utc: D.parse('2026-07-10T02:00:00Z').to_date().iso(), \
+             tokyo: D.date('2026-07-10').to_datetime('Asia/Tokyo').iso(), \
+             gap: D.date('2026-03-08').to_datetime('America/New_York', '02:30').iso(), \
+             zoneArg: D.parse('2026-07-10T02:00:00Z').to_date('Asia/Tokyo').iso(), \
+             mid: D.date('2026-07-10').to_datetime().iso() }); }",
+    );
+    for expected in [
+        "\"ny\":\"2026-07-09\"",
+        "\"utc\":\"2026-07-10\"",
+        "\"tokyo\":\"2026-07-10T00:00:00+09:00[Asia/Tokyo]\"",
+        "\"gap\":\"2026-03-08T03:30:00-04:00[America/New_York]\"",
+        "\"zoneArg\":\"2026-07-10\"",
+        "\"mid\":\"2026-07-10T00:00:00Z\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// Mixing a date with a datetime, a time on a date, or a bad input throws a method-prefixed error.
+#[test]
+fn plain_date_rejections() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           return json({ \
+             dt: msg(() => D.date('2026-07-10T00:00:00Z')), \
+             hours: msg(() => D.date('2026-07-10').add({hours:1})), \
+             mins: msg(() => D.date('2026-07-10').sub({minutes:1})), \
+             eq: msg(() => D.date('2026-07-10').eq(D.parse('2026-07-10'))), \
+             eqRev: msg(() => D.parse('2026-07-10').eq(D.date('2026-07-10'))), \
+             fmt: msg(() => D.date('2026-07-10').format('HH')), \
+             over: msg(() => D.date('9999-12-31').add({days:1})), \
+             unit: msg(() => D.date('2026-07-10').start_of('day')), \
+             num: msg(() => D.date('2026-07-10').lt(5)), \
+             bad: msg(() => D.date(5)), \
+             zone: msg(() => D.date('2026-07-10').to_datetime('Nope/Zone')), \
+             ws: msg(() => D.date(' 2026-07-10')), \
+             frac: msg(() => D.date('2026-07-10').add({days:1.5})) }); }",
+    );
+    for expected in [
+        "\"dt\":\"date: expected a calendar date",
+        "\"hours\":\"add: a date has no time units\"",
+        "\"mins\":\"sub: a date has no time units\"",
+        "\"eq\":\"cannot compare a date with a datetime\"",
+        "\"eqRev\":\"cannot compare a datetime with a date\"",
+        "\"fmt\":\"format: a date has no time tokens\"",
+        "\"over\":\"add: ",
+        "\"unit\":\"start_of: ",
+        "\"num\":\"lt: expected a date or date string\"",
+        "\"bad\":\"date: input must be a YYYY-MM-DD string or {year, month, day}\"",
+        "\"zone\":\"to_datetime: ",
+        "\"ws\":\"date: cannot parse",
+        "\"frac\":\"add: ",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(out.contains("\"zone\":\""), "{out}");
+    assert!(!out.contains("no throw"), "{out}");
+}
+
+/// A date is an immutable value, orders and groups like its ISO string, and survives `list` verbs.
+#[test]
+fn plain_date_immutable_and_sortable() {
+    let out = run_script(
+        "function handler() { \
+           const date = $std.datetime.date; \
+           const a = date('2026-07-10'); \
+           try { a.d = '2000-01-01'; } catch (e) { } \
+           a.add({days:1}); \
+           return json({ same: a.iso(), unchanged: a.d, \
+             sorted: $std.list([date('2026-07-12'), date('2026-07-10'), date('2026-07-10')]).unique().sort_by().to_array(), \
+             str: String(a)}); }",
+    );
+    assert!(out.contains("\"same\":\"2026-07-10\""), "{out}");
+    assert!(out.contains("\"unchanged\":\"2026-07-10\""), "{out}");
+    assert!(out.contains("\"str\":\"2026-07-10\""), "{out}");
+    assert!(
+        out.contains("\"sorted\":[\"2026-07-10\",\"2026-07-12\"]"),
+        "{out}"
+    );
+}
+
+/// `sort_by` refuses to order keys of different types (a date's key is a string, a datetime's a
+/// number) instead of returning an arbitrary order.
+#[test]
+fn sort_rejects_mixed_types() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           return json({ \
+             mixed: msg(() => $std.list([date('2026-01-02'), D.parse('2026-01-01T00:00:00Z')]).sort_by()), \
+             numStr: msg(() => $std.list([2, 'a']).sort_by()), \
+             field: msg(() => $std.list([{k: 1}, {k: 'a'}]).sort_by('k', 'desc')), \
+             nulls: $std.list([2, null, 1]).sort_by().to_array(), \
+             ok: $std.list([date('2026-01-02'), date('2026-01-01')]).sort_by().to_array() }); }",
+    );
+    let want = "sort: cannot order values of different types";
+    for key in ["mixed", "numStr", "field"] {
+        let needle = format!("\"{key}\":\"{want}\"");
+        assert!(out.contains(&needle), "{key}: {out}");
+    }
+    assert!(
+        out.contains("\"ok\":[\"2026-01-01\",\"2026-01-02\"]"),
+        "{out}"
+    );
+    assert!(out.contains("\"nulls\":"), "{out}");
 }

@@ -52,6 +52,10 @@ Rules:
   ignored. Numeric suffixes (`[+02:00]`) throw — a view is always an IANA zone. Zone names are
   case-sensitive (`Europe/Paris`, not `europe/paris`).
 
+> 📅 Only have a day, like a birthday or an invoice date? `parse("2026-07-10")` still makes a
+> **midnight-UTC instant**, which can land on the wrong day in another zone. Use
+> [`date()`](#dates-without-a-time) for a plain calendar day instead.
+
 > ⏱️ `$std.datetime.now()` is the one part that's turned **off** in the "deterministic" mode (where
 > the same input must always give the same answer). Everything else keeps working — you just
 > pass in the moment you care about.
@@ -167,6 +171,53 @@ A timezone name it doesn't recognize throws, so typos surface immediately. Names
 case-sensitive: `asia/tokyo` throws with a hint (`did you mean 'Asia/Tokyo'?`), because the name
 travels into your output and other systems (Java, Python) reject a mis-cased one.
 
+## Dates without a time
+
+Some things are a **day**, not a moment: a birthday, a due date, an invoice date. For those use
+`$std.datetime.date(...)`, which has no time and no zone, so it can never shift to the wrong day.
+
+> **The rule: a date is a calendar day, a datetime is an instant. Convert explicitly.**
+
+```js
+var D = $std.datetime;
+var d = D.date("2026-07-10"); // also "20260710" or { year: 2026, month: 7, day: 10 }
+d.weekday(); // 5 (Friday)
+D.date("2024-01-31").add({ months: 1 }).iso(); // "2024-02-29" (clamped to the month end)
+d.start_of("month").iso(); // "2026-07-01"   (week | month | quarter | year)
+d.format("DD/MM/YYYY"); // "10/07/2026"
+d.lt("2026-07-11"); // true  (compare with a date or a date string)
+json({ due: d }, null); // { "due": "2026-07-10" }
+```
+
+- A date has the same readers as a `datetime` (`year`, `month`, `day`, `weekday`, `quarter`,
+  `day_of_year`, `iso_week`, `days_in_month`) and `add`/`sub` with `years|months|weeks|days`.
+  A time unit (`hours`, `minutes`, `seconds`, `ms`) throws: `add: a date has no time units`.
+  Any other key (a typo like `day`) throws on both types: `add: unknown unit 'day'`.
+- `date("2026-07-10T00:00:00Z")` throws. A string with a time or offset is not a date, and
+  nothing is ever cut off silently. Leading/trailing spaces throw too.
+- `format` takes `YYYY YY MM DD`; `HH`, `mm`, `ss`, `SSS` throw.
+- Comparing a date with a `datetime` throws (`cannot compare a date with a datetime`), in both
+  directions.
+
+Convert on purpose, naming the zone, because one instant is different days in different places:
+
+```js
+var t = $std.datetime.parse("2026-07-10T02:00:00Z");
+t.to_date().iso(); // "2026-07-10"  (UTC)
+t.in_zone("America/New_York").to_date().iso(); // "2026-07-09"
+t.to_date("Asia/Tokyo").iso(); // "2026-07-10"
+
+D.date("2026-07-10").to_datetime("Asia/Tokyo").iso(); // "2026-07-10T00:00:00+09:00[Asia/Tokyo]"
+D.date("2026-03-08").to_datetime("America/New_York", "02:30").iso();
+// "2026-03-08T03:30:00-04:00[America/New_York]"  (02:30 doesn't exist that day: moves forward)
+```
+
+`to_datetime(zone?, time?)` gives midnight (or `"HH:mm"` / `"HH:mm:ss"`) in the zone, UTC when no
+zone is given. A DST gap moves forward; a repeated hour takes the earlier one.
+
+Errors start with the method you called (`to_datetime: invalid time '25:00' …`), and a `null`
+zone is the same as leaving it out. `format` needs a string pattern; `format()` throws.
+
 ## Get your answer out
 
 ```js
@@ -201,6 +252,9 @@ return json({ due: d, local: d.in_zone("Asia/Tokyo") }, null);
 - **Math:** `add({…})` / `sub({…})` (months/years clamp end-of-month; on a view, calendar units follow local time), `start_of/end_of("day|week|month|quarter|year")`,
   `add_business_days(n)`, `is_weekend/is_business_day`.
 - **Compare:** `diff(o)` / `diff_in(o, unit)`, `cmp/eq/lt/lte/gt/gte`, `is_between(lo, hi)`.
+- **Dates:** `$std.datetime.date(x)` → `year/month/day/weekday/…`, `add/sub({years,months,weeks,days})`,
+  `start_of/end_of("week|month|quarter|year")`, `cmp/eq/lt/…/is_between`, `iso()`, `format(p)`;
+  convert with `to_datetime(zone?, time?)` and `datetime.to_date(zone?)`.
 - **Zones:** `in_zone("Area/City")` → a view; `epoch_ms()` never changes.
 - **Out:** `iso(zone?)` / `unix()` / `epoch_ms()` / `format(pattern, zone?)`; `json()` → `iso()` (lossless).
 
