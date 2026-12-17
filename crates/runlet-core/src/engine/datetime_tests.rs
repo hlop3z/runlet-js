@@ -483,6 +483,36 @@ fn deterministic_profile_removes_only_now() {
     assert!(out.contains("\"date\":\"function\""), "{out}");
     assert!(out.contains("\"toDate\":\"function\""), "{out}");
     assert!(out.contains("\"iso\":\"2026-07-11\""), "{out}");
+    // The calendar-precision APIs read no clock, so they all work under the deterministic profile.
+    let out = run_profiled(
+        "function handler() { \
+           const D = $std.datetime; const t = D.parse('2026-07-10T15:00:00Z'); \
+           const ny = t.in_zone('America/New_York'); const cal = { holidays: ['2026-07-13'] }; \
+           return json({ \
+             dur: t.add('P1M2DT3H').iso(), \
+             dDur: D.date('2026-07-10').sub('P1W').iso(), \
+             span: D.parse('2027-03-20T00:00:00Z').diff_span('2026-01-15T00:00:00Z', 'years').iso, \
+             dSpan: D.date('2026-07-19').diff_span('2026-07-10', 'weeks').iso, \
+             addBiz: ny.add_business_days(1, cal).iso(), \
+             isBiz: D.date('2026-07-13').is_business_day(cal), \
+             between: ny.business_days_between('2026-07-17', cal), \
+             convert: $('100.00', 'USD').convert('EUR', '0.9234').to_string() }); }",
+        Profile::Deterministic,
+    );
+    for expected in [
+        "\"dur\":\"2026-08-12T18:00:00Z\"",
+        "\"dDur\":\"2026-07-03\"",
+        "\"span\":\"P1Y2M5D\"",
+        "\"dSpan\":\"P1W2D\"",
+        "\"addBiz\":\"2026-07-14T11:00:00-04:00[America/New_York]\"",
+        "\"isBiz\":false",
+        "\"between\":4",
+        "\"convert\":\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(out.contains("92.34"), "convert under Deterministic: {out}");
+    assert!(!out.contains("ERROR"), "{out}");
 }
 
 /// Under the full profile `$std.datetime.now` is present and returns a value.
