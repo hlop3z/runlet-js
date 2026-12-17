@@ -46,12 +46,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use chrono::{
-    DateTime, Datelike, Days, Months, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike,
-    Utc,
-};
-use chrono_tz::Tz;
 use hmac::{Hmac, KeyInit, Mac};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Span, Timestamp, ZonedDateTime};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use rquickjs::{Ctx, Function, Object, Value as JsValue};
 use serde::Deserialize;
@@ -376,9 +374,10 @@ fn url_decode(data: &str) -> Result<Value, String> {
 //
 // Serves the top-level `datetime` value-util (`js/datetime.js`). The JS side holds the immutable
 // value (a UTC epoch-millis instant + an optional IANA zone for a *view*); this domain does the
-// chrono/chrono-tz calendar math. Ops take `ms` (the canonical instant) and, where the answer is
+// jiff calendar/timezone math. Ops take `ms` (the canonical instant) and, where the answer is
 // zone-dependent (components, boundaries, formatting), an optional IANA `zone` (UTC when absent).
-// The canonical instant is never changed by a zone — only the interpretation is.
+// The canonical instant is never changed by a zone — only the interpretation is. The representable
+// range is jiff's: years -9999..=9999.
 
 /// Routes a `datetime` op.
 fn datetime_dispatch(op: &str, payload: &Value) -> Result<Value, String> {
@@ -429,19 +428,74 @@ fn parse_input(input: &Value) -> Result<i64, String> {
 }
 
 /// Parses an RFC 3339 timestamp or a date-only `YYYY-MM-DD` → epoch milliseconds (UTC).
-/// Locale-formatted strings (e.g. `07/10/2026`) are deliberately **not** guessed — they fail here.
+/// Locale-formatted strings (e.g. `07/10/2026`) are deliberately **not** guessed — they fail here,
+/// and so does a timestamp without an offset (its instant would be ambiguous).
 fn parse_date_str(text: &str) -> Result<i64, String> {
     let trimmed = text.trim();
-    if let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(parsed.timestamp_millis());
+    if let Some(normalized) = rfc3339_normalized(trimmed)
+        && let Ok(parsed) = normalized.parse::<Timestamp>()
+    {
+        return Ok(parsed.as_millisecond());
     }
-    if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        let naive = date
-            .and_hms_opt(0, 0, 0)
-            .ok_or_else(|| "invalid date".to_owned())?;
-        return Ok(naive.and_utc().timestamp_millis());
+    if let Ok(date) = Date::strptime("%Y-%m-%d", trimmed) {
+        return from_local(&TimeZone::UTC, date.to_datetime(Time::midnight()));
     }
     Err(format!("cannot parse date: '{text}'"))
+}
+
+/// Returns `text` with its separator and `Z` canonicalized (`T`, `Z`) when it has RFC 3339's
+/// `date-time` shape — `YYYY-MM-DD(T|t| )HH:MM:SS(.f+)?(Z|z|±HH:MM)` — else `None`. jiff's parser
+/// accepts a wider ISO 8601/Temporal grammar (no seconds, `[zone]` annotations, expanded years);
+/// gating on the strict shape keeps `parse` to RFC 3339.
+fn rfc3339_normalized(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let tail = bytes.get(19..)?;
+    if !(rfc3339_head(bytes) && rfc3339_tail(tail)) {
+        return None;
+    }
+    let mut normalized = text.to_owned();
+    normalized.replace_range(10..11, "T");
+    if normalized.ends_with('z') {
+        let _: Option<char> = normalized.pop();
+        normalized.push('Z');
+    }
+    Some(normalized)
+}
+
+/// True when `bytes` starts with `YYYY-MM-DD(T|t| )HH:MM:SS`.
+fn rfc3339_head(bytes: &[u8]) -> bool {
+    const SHAPE: &[u8; 19] = b"dddd-dd-ddTdd:dd:dd";
+    bytes.get(..SHAPE.len()).is_some_and(|head| {
+        SHAPE.iter().zip(head).all(|(want, got)| match want {
+            b'd' => got.is_ascii_digit(),
+            b'T' => matches!(got, b'T' | b't' | b' '),
+            other => got == other,
+        })
+    })
+}
+
+/// True when `tail` is an optional `.f+` fraction followed by `Z`/`z` or a `±HH:MM` offset.
+fn rfc3339_tail(tail: &[u8]) -> bool {
+    let rest = match tail.strip_prefix(b".") {
+        Some(fraction) => {
+            let digits = fraction
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if digits == 0 {
+                return false;
+            }
+            fraction.get(digits..).unwrap_or_default()
+        }
+        None => tail,
+    };
+    match rest {
+        [b'Z' | b'z'] => true,
+        [b'+' | b'-', hour_hi, hour_lo, b':', min_hi, min_lo] => [hour_hi, hour_lo, min_hi, min_lo]
+            .iter()
+            .all(|byte| byte.is_ascii_digit()),
+        _ => false,
+    }
 }
 
 /// Builds an instant from `{parts:{year,month,day,hour?,minute?,second?,millisecond?}, zone?}`,
@@ -450,19 +504,31 @@ fn datetime_from(payload: &Value) -> Result<Value, String> {
     let parts = payload
         .get("parts")
         .ok_or_else(|| "missing 'parts'".to_owned())?;
-    let year = i32::try_from(part_i64(parts, "year", 0)?)
-        .map_err(|_err| "year out of range".to_owned())?;
-    let month = part_u32(parts, "month", 1)?;
-    let day = part_u32(parts, "day", 1)?;
-    let hour = part_u32(parts, "hour", 0)?;
-    let minute = part_u32(parts, "minute", 0)?;
-    let second = part_u32(parts, "second", 0)?;
-    let milli = part_u32(parts, "millisecond", 0)?;
-    let naive = NaiveDate::from_ymd_opt(year, month, day)
-        .and_then(|date| date.and_hms_milli_opt(hour, minute, second, milli))
-        .ok_or_else(|| "date parts are out of range".to_owned())?;
+    let year = in_range(part_i64(parts, "year", 0)?)?;
+    let month = in_range(part_u32(parts, "month", 1)?)?;
+    let day = in_range(part_u32(parts, "day", 1)?)?;
+    let hour = in_range(part_u32(parts, "hour", 0)?)?;
+    let minute = in_range(part_u32(parts, "minute", 0)?)?;
+    let second = in_range(part_u32(parts, "second", 0)?)?;
+    let nanos = in_range::<i32, _>(part_u32(parts, "millisecond", 0)?)?
+        .checked_mul(NANOS_PER_MILLI)
+        .ok_or_else(|| PARTS_OUT_OF_RANGE.to_owned())?;
+    let date = Date::new(year, month, day).map_err(|_err| PARTS_OUT_OF_RANGE.to_owned())?;
+    let time =
+        Time::new(hour, minute, second, nanos).map_err(|_err| PARTS_OUT_OF_RANGE.to_owned())?;
     let tz = resolve_zone(payload)?;
-    Ok(Value::from(from_local(tz, naive)?))
+    Ok(Value::from(from_local(&tz, date.to_datetime(time))?))
+}
+
+/// Error for a date/time part that does not fit (or is invalid for) the calendar.
+const PARTS_OUT_OF_RANGE: &str = "date parts are out of range";
+
+/// Nanoseconds in one millisecond.
+const NANOS_PER_MILLI: i32 = 1_000_000;
+
+/// Narrows a date/time part to the width jiff's constructors take.
+fn in_range<T: TryFrom<S>, S>(value: S) -> Result<T, String> {
+    T::try_from(value).map_err(|_err| PARTS_OUT_OF_RANGE.to_owned())
 }
 
 /// Reads an optional integer `key` from a parts object, defaulting when absent.
@@ -486,55 +552,56 @@ fn part_u32(parts: &Value, key: &str, default: u32) -> Result<u32, String> {
 /// (fixed-length units the JS side already summed and signed). Overflow → error.
 ///
 /// `months` carries years too (`years*12 + months`, signed); calendar shift runs first (larger
-/// units), then the fixed offset — matching Luxon/Temporal ordering. Chrono's `Months` addition
-/// clamps to the last valid day (Jan 31 + 1 month → Feb 28/29).
+/// units), then the fixed offset — matching Luxon/Temporal ordering. The month shift is done on
+/// the UTC civil datetime and clamps to the last valid day (Jan 31 + 1 month → Feb 28/29).
 fn datetime_add(payload: &Value) -> Result<Value, String> {
-    let base = instant(field_i64(payload, "ms")?)?;
+    let base = instant(field_i64(payload, "ms")?)?.to_zoned_datetime(TimeZone::UTC);
     let months = field_i64(payload, "months")?;
     let fixed_ms = field_i64(payload, "fixed_ms")?;
-    let count = u32::try_from(months.unsigned_abs())
+    let span = Span::new()
+        .try_months(months)
         .map_err(|_err| "month arithmetic overflow".to_owned())?;
-    let shifted = if months < 0 {
-        base.checked_sub_months(Months::new(count))
-    } else {
-        base.checked_add_months(Months::new(count))
-    }
-    .ok_or_else(|| "datetime arithmetic overflow".to_owned())?;
+    let shifted = base
+        .checked_add(span)
+        .map_err(|_err| "datetime arithmetic overflow".to_owned())?;
     let out = shifted
-        .timestamp_millis()
+        .timestamp()
+        .as_millisecond()
         .checked_add(fixed_ms)
         .ok_or_else(|| "datetime arithmetic overflow".to_owned())?;
     // Confirm the result stays representable so downstream formatting can't fail.
-    instant(out).map(|_dt| ())?;
+    instant(out).map(|_ts| ())?;
     Ok(Value::from(out))
 }
 
 /// Returns the full calendar-component bundle for a `ms` instant, resolved in the optional `zone`
 /// (UTC when absent): components, ISO weekday/week, quarter, day-of-year, days-in-month.
 fn datetime_parts(payload: &Value) -> Result<Value, String> {
-    let tz = resolve_zone(payload)?;
-    let zoned = instant(field_i64(payload, "ms")?)?.with_timezone(&tz);
-    let (year, month) = (zoned.year(), zoned.month());
-    let iso = zoned.iso_week();
-    let quarter = month
-        .checked_sub(1)
-        .and_then(|zero_based| zero_based.checked_div(3))
-        .and_then(|qtr| qtr.checked_add(1))
-        .ok_or_else(|| "quarter computation overflow".to_owned())?;
+    let zoned = instant(field_i64(payload, "ms")?)?.to_zoned_datetime(resolve_zone(payload)?);
+    let iso = zoned.date().iso_week_date();
     Ok(serde_json::json!({
-        "year": year,
-        "month": month,
+        "year": zoned.year(),
+        "month": zoned.month(),
         "day": zoned.day(),
         "hour": zoned.hour(),
         "minute": zoned.minute(),
         "second": zoned.second(),
-        "millisecond": zoned.timestamp_subsec_millis(),
-        "weekday": zoned.weekday().number_from_monday(),
-        "quarter": quarter,
-        "day_of_year": zoned.ordinal(),
+        "millisecond": zoned.millisecond(),
+        "weekday": zoned.weekday().to_monday_one_offset(),
+        "quarter": quarter_of(zoned.month())?,
+        "day_of_year": zoned.day_of_year(),
         "iso_week": { "week": iso.week(), "week_year": iso.year() },
-        "days_in_month": days_in_month(year, month)?,
+        "days_in_month": zoned.days_in_month(),
     }))
+}
+
+/// The calendar quarter (1–4) of a month (1–12).
+fn quarter_of(month: i8) -> Result<i8, String> {
+    month
+        .checked_sub(1)
+        .and_then(|zero_based| zero_based.checked_div(3))
+        .and_then(|qtr| qtr.checked_add(1))
+        .ok_or_else(|| "quarter computation overflow".to_owned())
 }
 
 /// Returns the period boundary (`start`/`end`) for `{ms, unit, zone?}` as epoch millis, computed
@@ -543,129 +610,132 @@ fn datetime_boundary(payload: &Value, end: bool) -> Result<Value, String> {
     let unit = field_str(payload, "unit")?;
     let tz = resolve_zone(payload)?;
     let local = instant(field_i64(payload, "ms")?)?
-        .with_timezone(&tz)
-        .naive_local()
+        .to_zoned_datetime(tz.clone())
         .date();
     let target = boundary_date(local, unit, end)?;
-    let naive = if end {
-        target.and_hms_milli_opt(23, 59, 59, 999)
+    let time = if end {
+        Time::new(23, 59, 59, 999_000_000)
     } else {
-        target.and_hms_milli_opt(0, 0, 0, 0)
+        Ok(Time::midnight())
     }
-    .ok_or_else(|| "invalid boundary time".to_owned())?;
-    Ok(Value::from(from_local(tz, naive)?))
+    .map_err(|_err| "invalid boundary time".to_owned())?;
+    Ok(Value::from(from_local(&tz, target.to_datetime(time))?))
 }
 
 /// The boundary calendar date for `unit` (start, or end when `end`), given the local date.
-fn boundary_date(date: NaiveDate, unit: &str, end: bool) -> Result<NaiveDate, String> {
+fn boundary_date(date: Date, unit: &str, end: bool) -> Result<Date, String> {
     match unit {
         "day" => Ok(date),
         "week" => week_boundary(date, end),
-        "month" => month_boundary(date, end),
+        "month" => Ok(if end {
+            date.last_of_month()
+        } else {
+            date.first_of_month()
+        }),
         "quarter" => quarter_boundary(date, end),
-        "year" => year_boundary(date, end),
+        "year" => Ok(if end {
+            date.last_of_year()
+        } else {
+            date.first_of_year()
+        }),
         other => Err(format!("unknown boundary unit: '{other}'")),
     }
 }
 
 /// Monday of `date`'s ISO week, or the following Sunday when `end`.
-fn week_boundary(date: NaiveDate, end: bool) -> Result<NaiveDate, String> {
-    let back = u64::from(date.weekday().num_days_from_monday());
-    let monday = date
-        .checked_sub_days(Days::new(back))
-        .ok_or_else(|| "week boundary out of range".to_owned())?;
-    if end {
-        monday
-            .checked_add_days(Days::new(6))
-            .ok_or_else(|| "week boundary out of range".to_owned())
-    } else {
-        Ok(monday)
-    }
-}
-
-/// The first (or last, when `end`) day of `date`'s month.
-fn month_boundary(date: NaiveDate, end: bool) -> Result<NaiveDate, String> {
-    let day = if end {
-        days_in_month(date.year(), date.month())?
-    } else {
-        1
-    };
-    date.with_day(day)
-        .ok_or_else(|| "month boundary out of range".to_owned())
+fn week_boundary(date: Date, end: bool) -> Result<Date, String> {
+    let back = i64::from(date.weekday().to_monday_zero_offset());
+    let forward = if end { 6 } else { 0 };
+    date.checked_sub(Span::new().days(back))
+        .and_then(|monday| monday.checked_add(Span::new().days(forward)))
+        .map_err(|_err| "week boundary out of range".to_owned())
 }
 
 /// The first (or last, when `end`) day of `date`'s calendar quarter.
-fn quarter_boundary(date: NaiveDate, end: bool) -> Result<NaiveDate, String> {
-    let zero_based = date
-        .month()
+fn quarter_boundary(date: Date, end: bool) -> Result<Date, String> {
+    let first_month = quarter_of(date.month())?
         .checked_sub(1)
-        .ok_or_else(|| "quarter boundary out of range".to_owned())?;
-    let first_of_quarter = zero_based
-        .checked_div(3)
-        .and_then(|qtr| qtr.checked_mul(3))
+        .and_then(|zero_based| zero_based.checked_mul(3))
         .and_then(|mon| mon.checked_add(1))
         .ok_or_else(|| "quarter boundary out of range".to_owned())?;
     let month = if end {
-        first_of_quarter
+        first_month
             .checked_add(2)
             .ok_or_else(|| "quarter boundary out of range".to_owned())?
     } else {
-        first_of_quarter
+        first_month
     };
-    let anchored = date
-        .with_day(1)
-        .and_then(|first| first.with_month(month))
-        .ok_or_else(|| "quarter boundary out of range".to_owned())?;
-    if end {
-        month_boundary(anchored, true)
+    let anchored = Date::new(date.year(), month, 1)
+        .map_err(|_err| "quarter boundary out of range".to_owned())?;
+    Ok(if end {
+        anchored.last_of_month()
     } else {
-        Ok(anchored)
-    }
+        anchored
+    })
 }
 
-/// January 1 (or December 31, when `end`) of `date`'s year.
-fn year_boundary(date: NaiveDate, end: bool) -> Result<NaiveDate, String> {
-    let (month, day) = if end { (12, 31) } else { (1, 1) };
-    date.with_month(month)
-        .and_then(|anchored| anchored.with_day(day))
-        .ok_or_else(|| "year boundary out of range".to_owned())
-}
-
-/// Formats a `ms` instant as an RFC 3339 string — `Z` in UTC (no `zone`), else the zone's offset.
+/// Formats a `ms` instant as an RFC 3339 string — `Z` in UTC (no `zone`), else the zone's offset
+/// (`+00:00` for an explicit UTC zone). Fractional seconds appear only when non-zero, as 3 digits.
 fn datetime_iso(payload: &Value) -> Result<Value, String> {
     let instant = instant(field_i64(payload, "ms")?)?;
-    match payload.get("zone").and_then(Value::as_str) {
-        None => Ok(Value::String(
-            instant.to_rfc3339_opts(SecondsFormat::AutoSi, true),
-        )),
+    let (zoned, offset) = match payload.get("zone").and_then(Value::as_str) {
+        None => (instant.to_zoned_datetime(TimeZone::UTC), "Z".to_owned()),
         Some(name) => {
-            let tz = parse_zone(name)?;
-            Ok(Value::String(
-                instant
-                    .with_timezone(&tz)
-                    .to_rfc3339_opts(SecondsFormat::AutoSi, false),
-            ))
+            let zoned = instant.to_zoned_datetime(parse_zone(name)?);
+            let offset = rfc3339_offset(zoned.offset().seconds());
+            (zoned, offset)
         }
+    };
+    let millis = zoned.millisecond();
+    let fraction = if millis == 0 {
+        String::new()
+    } else {
+        format!(".{millis:03}")
+    };
+    Ok(Value::String(format!(
+        "{}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}{offset}",
+        rfc3339_year(zoned.year()),
+        zoned.month(),
+        zoned.day(),
+        zoned.hour(),
+        zoned.minute(),
+        zoned.second(),
+    )))
+}
+
+/// A zero-padded 4-digit year; negative years keep their sign (`-0005`).
+fn rfc3339_year(year: i16) -> String {
+    if year < 0 {
+        format!("{year:05}")
+    } else {
+        format!("{year:04}")
     }
+}
+
+/// Renders a UTC offset as `±HH:MM`, rounding any sub-minute remainder (historic LMT offsets) to
+/// the nearest minute.
+fn rfc3339_offset(seconds: i32) -> String {
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let total_minutes = seconds.unsigned_abs().saturating_add(30) / 60;
+    format!("{sign}{:02}:{:02}", total_minutes / 60, total_minutes % 60)
 }
 
 /// Formats `{ms, pattern, zone?}` with a locale-neutral numeric token dialect (`YYYY MM DD HH mm ss
 /// SSS YY`). Any other character is a literal — no locale-language month/day names are produced.
 fn datetime_format(payload: &Value) -> Result<Value, String> {
-    let tz = resolve_zone(payload)?;
-    let zoned = instant(field_i64(payload, "ms")?)?.with_timezone(&tz);
+    let zoned = instant(field_i64(payload, "ms")?)?.to_zoned_datetime(resolve_zone(payload)?);
     let pattern = field_str(payload, "pattern")?;
     Ok(Value::String(render_pattern(pattern, &zoned)))
 }
 
 /// Substitutes the numeric field tokens in `pattern` with zero-padded values from `zoned`,
 /// greedily matching the longest token first; unmatched characters pass through verbatim.
-fn render_pattern<T: TimeZone>(pattern: &str, zoned: &DateTime<T>) -> String {
+fn render_pattern(pattern: &str, zoned: &ZonedDateTime) -> String {
     let year = zoned.year();
     let two_digit_year = year.rem_euclid(100);
     let tokens: [(&str, String); 8] = [
         ("YYYY", format!("{year:04}")),
-        ("SSS", format!("{:03}", zoned.timestamp_subsec_millis())),
+        ("SSS", format!("{:03}", zoned.millisecond())),
         ("YY", format!("{two_digit_year:02}")),
         ("MM", format!("{:02}", zoned.month())),
         ("DD", format!("{:02}", zoned.day())),
@@ -713,56 +783,36 @@ fn datetime_diff(payload: &Value) -> Result<Value, String> {
     }))
 }
 
-/// Reconstructs a `DateTime<Utc>` from epoch millis, erroring if out of range.
-fn instant(ms: i64) -> Result<DateTime<Utc>, String> {
-    DateTime::<Utc>::from_timestamp_millis(ms).ok_or_else(|| "timestamp out of range".to_owned())
+/// Reconstructs a `Timestamp` from epoch millis, erroring if out of range.
+fn instant(ms: i64) -> Result<Timestamp, String> {
+    Timestamp::from_millisecond(ms).map_err(|_err| "timestamp out of range".to_owned())
 }
 
 /// Resolves the optional IANA `zone` field to a timezone (UTC when absent). Unknown name → error.
-fn resolve_zone(payload: &Value) -> Result<Tz, String> {
+fn resolve_zone(payload: &Value) -> Result<TimeZone, String> {
     payload
         .get("zone")
         .and_then(Value::as_str)
-        .map_or(Ok(Tz::UTC), parse_zone)
+        .map_or(Ok(TimeZone::UTC), parse_zone)
 }
 
-/// Parses an IANA timezone name; an unrecognized name is a developer error.
-fn parse_zone(name: &str) -> Result<Tz, String> {
-    name.parse::<Tz>()
-        .map_err(|_err| format!("unknown timezone: '{name}'"))
+/// Parses an IANA timezone name against the compiled-in tzdb (never the host's zoneinfo, so results
+/// don't depend on the machine). An unrecognized name is a developer error.
+fn parse_zone(name: &str) -> Result<TimeZone, String> {
+    TimeZone::get(name).map_err(|_err| format!("unknown timezone: '{name}'"))
 }
 
-/// Localizes a naive datetime into `tz` and returns its epoch millis, taking the earliest instant
+/// Localizes a civil datetime into `tz` and returns its epoch millis, taking the earliest instant
 /// for a fold (DST fall-back) and erroring on a gap (a local time that does not exist).
-fn from_local(tz: Tz, naive: NaiveDateTime) -> Result<i64, String> {
-    tz.from_local_datetime(&naive)
-        .earliest()
-        .map(|dt| dt.timestamp_millis())
-        .ok_or_else(|| "local time does not exist in the given zone".to_owned())
-}
-
-/// The number of days in the given calendar month (handles leap Februaries).
-fn days_in_month(year: i32, month: u32) -> Result<u32, String> {
-    let (next_year, next_month) = if month >= 12 {
-        (
-            year.checked_add(1)
-                .ok_or_else(|| "year out of range".to_owned())?,
-            1,
-        )
-    } else {
-        (
-            year,
-            month
-                .checked_add(1)
-                .ok_or_else(|| "month out of range".to_owned())?,
-        )
-    };
-    let first_of_next = NaiveDate::from_ymd_opt(next_year, next_month, 1)
-        .ok_or_else(|| "invalid date".to_owned())?;
-    Ok(first_of_next
-        .pred_opt()
-        .ok_or_else(|| "date out of range".to_owned())?
-        .day())
+fn from_local(tz: &TimeZone, local: DateTime) -> Result<i64, String> {
+    let ambiguous = tz.to_ambiguous_timestamp(local);
+    if matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
+        return Err("local time does not exist in the given zone".to_owned());
+    }
+    ambiguous
+        .earlier()
+        .map(Timestamp::as_millisecond)
+        .map_err(|_err| "timestamp out of range".to_owned())
 }
 
 /// Breaks an absolute second count into (days, hours, minutes, seconds).

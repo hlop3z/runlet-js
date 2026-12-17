@@ -88,6 +88,54 @@ fn locale_strings_are_not_guessed() {
     assert!(out.contains("\"caught\":true"), "{out}");
 }
 
+/// `parse` accepts exactly RFC 3339 `date-time` (any of `T`/`t`/space, `Z`/`z`/offset, optional
+/// fraction) or a bare date; jiff's wider Temporal grammar (no seconds, no offset, `[zone]`
+/// annotations, expanded years) is rejected.
+#[test]
+fn parse_is_strict_rfc3339() {
+    let out = run_script(
+        "function handler() { \
+               const ok = (s) => { try { return $std.datetime.parse(s).epoch_ms(); } \
+                 catch (e) { return 'ERR'; } }; \
+               return json({ \
+                 space: ok('2026-07-10 13:30:00Z'), lower: ok('2026-07-10t13:30:00z'), \
+                 offset: ok('2026-07-10T19:00:00+05:30'), frac: ok('2026-07-10T13:30:00.250Z'), \
+                 noSeconds: ok('2026-07-10T13:30Z'), noOffset: ok('2026-07-10T13:30:00'), \
+                 annotated: ok('2026-07-10T13:30:00Z[Europe/Paris]'), \
+                 expanded: ok('+002026-07-10T13:30:00Z'), badDate: ok('2026-02-30') }); }",
+    );
+    for want in [
+        "\"space\":1783690200000",
+        "\"lower\":1783690200000",
+        "\"offset\":1783690200000",
+        "\"frac\":1783690200250",
+        "\"noSeconds\":\"ERR\"",
+        "\"noOffset\":\"ERR\"",
+        "\"annotated\":\"ERR\"",
+        "\"expanded\":\"ERR\"",
+        "\"badDate\":\"ERR\"",
+    ] {
+        assert!(out.contains(want), "missing {want}: {out}");
+    }
+}
+
+/// Building from local parts: a DST gap (02:30 on spring-forward day) throws; a fold (01:30 on
+/// fall-back day) resolves to the earlier instant (EDT, -04:00).
+#[test]
+fn from_parts_dst_gap_and_fold() {
+    let out = run_script(
+        "function handler() { \
+               let gap; \
+               try { $std.datetime.from({ year: 2026, month: 3, day: 8, hour: 2, minute: 30 }, \
+                 'America/New_York'); gap = 'no throw'; } catch (e) { gap = 'threw'; } \
+               const fold = $std.datetime.from({ year: 2026, month: 11, day: 1, hour: 1, \
+                 minute: 30 }, 'America/New_York'); \
+               return json({ gap: gap, fold: fold.iso() }); }",
+    );
+    assert!(out.contains("\"gap\":\"threw\""), "{out}");
+    assert!(out.contains("\"fold\":\"2026-11-01T05:30:00Z\""), "{out}");
+}
+
 /// A `datetime` value is immutable — every op returns a new value, never mutating the receiver.
 #[test]
 fn value_is_immutable() {

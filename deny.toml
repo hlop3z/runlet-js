@@ -22,15 +22,6 @@ allow = [
     "Zlib",
 ]
 
-[advisories]
-ignore = [
-    # chrono / chrono-tz were declared unmaintained (no fixed release exists). They back
-    # the `$std` datetime value-util; these are "unmaintained" notices, not vulnerabilities.
-    # Remove once the datetime util migrates off chrono (candidate: jiff).
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no replacement wired yet" },
-    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; no replacement wired yet" },
-]
-
 [bans]
 multiple-versions = "warn"
 

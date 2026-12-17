@@ -401,9 +401,13 @@ re-proposes them without knowing why they went.
   change. Rounding uses Java `RoundingMode` meanings in snake_case (`half_up` default) mapped to
   `rust_decimal`. Allocation is largest-remainder, per Fowler.
 - **Decimal:** Adopt `rust_decimal`. **Why:** exact base-10 arithmetic that matches DB NUMERIC.
-- **Datetime:** Adopt `chrono` + full-IANA `chrono-tz`. **Why:** the distroless image has no
-  zoneinfo. A UTC instant plus a zoned view (Luxon `setZone`-style) was chosen over a zone argument
-  on every op. `$sys.date` was removed hard.
+- **Datetime:** Adopt `jiff` with its full IANA tzdb compiled in (`tzdb-bundle-always`). **Why:**
+  the distroless image has no zoneinfo, and results must not depend on the host's tzdata. A UTC
+  instant plus a zoned view (Luxon `setZone`-style) was chosen over a zone argument on every op.
+  `$sys.date` was removed hard. Originally `chrono` + `chrono-tz`; replaced 2026-12-16 after both
+  were declared unmaintained (RUSTSEC-2026-0543 / -0555). `parse` stays strict RFC 3339 (checked
+  before jiff's wider Temporal grammar). Accepted deltas from chrono: range is years -9999..=9999,
+  a `:60` leap second clamps to `:59`, and zone names match case-insensitively.
 - **Template:** Adopt `minijinja`. **Why:** escaping and control flow are correctness-critical.
   `tera` was rejected (heavier, no lenient-undefined toggle) and so was building our own. Two
   explicit escaping modes, because escaping is a security decision.
@@ -443,7 +447,7 @@ re-proposes them without knowing why they went.
 | Allocator | `mimalloc` (binary only, non-secure) | allocator ADR |
 | Outbound HTTP | `reqwest` (blocking, rustls on **aws-lc-rs**, no `ring`) + custom pinned DNS resolver | SSRF guard ADR |
 | Exact numbers / money | `rust_decimal` | decimal and money ADRs |
-| Date/time | `chrono` + `chrono-tz` (embedded IANA) | datetime ADR |
+| Date/time | `jiff` (embedded IANA tzdb) | datetime ADR |
 | Templating | `minijinja` | template ADR |
 | Crypto primitives | `sha2`, `hmac`, `base64`, `hex`, `percent-encoding` | sys stdlib |
 | Constant-time compare | `subtle` | bearer-token ADR |

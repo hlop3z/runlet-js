@@ -197,7 +197,7 @@ mod bytecode_cache_tests;
 mod money_tests;
 
 /// End-to-end `datetime` value-util: drives the JS wrapper (`datetime.js`) + the Rust `datetime`
-/// domain (`sys.rs`, chrono + chrono-tz) through the engine so parsing, components, calendar
+/// domain (`sys.rs`, jiff) through the engine so parsing, components, calendar
 /// arithmetic, boundaries, business-day helpers, diff, timezone views, formatting, serialization,
 /// and the deterministic-profile clock removal are all exercised together. Capability-free build
 /// (no in-engine `http` fields on `ExecParams`).
