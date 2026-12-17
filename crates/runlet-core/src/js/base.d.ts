@@ -257,6 +257,13 @@ interface Money {
   /** Rounds to the currency's minor unit using `mode` (default `"half_up"`). */
   round(mode?: RoundingMode): Money;
   /**
+   * Converts to currency `to` at a caller-supplied `rate` (1 unit of this currency = `rate` units
+   * of `to`; runlet holds no FX rates), rounded to `to`'s minor unit using `mode` (default
+   * `"half_up"`). Pass the rate as a string for an exact value. Throws `convert: ...` if the rate
+   * is not a finite number greater than 0, `to` is this currency or unknown, or `mode` is unknown.
+   */
+  convert(to: CurrencyCode, rate: DecimalInput, mode?: RoundingMode): Money;
+  /**
    * Splits the amount by `weights` so the shares sum to the total **exactly** (largest-remainder /
    * Hamilton method; leftover minor units go to the largest remainders, ties by input order).
    * @example $("0.05", "USD").allocate([70, 30]);   // [0.04, 0.01]

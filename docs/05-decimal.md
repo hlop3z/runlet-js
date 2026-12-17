@@ -92,6 +92,22 @@ $("1.005", "USD").round("half_even"); // 1.00  (ties go to the even neighbour)
 
 Modes: `"half_up"` (default), `"half_even"`, `"up"`, `"down"`, `"ceil"`, `"floor"`.
 
+## Converting currency
+
+runlet holds **no exchange rates** — you bring the rate (from your own data or an API call).
+`.convert(to, rate, mode?)` multiplies by it and rounds to the new currency's minor unit:
+
+```js
+$("100.00", "USD").convert("EUR", "0.9234"); // EUR 92.34
+$("100", "USD").convert("JPY", "157.456"); // JPY 15746 (no decimals)
+```
+
+The direction is fixed: **1 unit of this currency = `rate` units of `to`.** Pass the rate as a
+**string** to keep it exact (a JS number is taken as its shortest decimal form, like any other
+number input). The rate must be a finite number greater than 0, `to` must be a known currency
+different from this one, and `mode` takes the same values as `.round()`; anything else throws an
+error starting with `convert:`.
+
 ## Getting money out 📤
 
 | Method         | Gives you                                                     |

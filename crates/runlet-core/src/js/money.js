@@ -132,6 +132,27 @@
   // ---- rounding ---------------------------------------------------------
   Money.prototype.round = function (mode) { return fromDec(D(this.a), this.c, mode); };
 
+  // ---- currency conversion ----------------------------------------------
+  // convert(to, rate, mode?): 1 unit of this currency = `rate` units of `to`. runlet holds no
+  // FX rates — the caller supplies one. Prefer a string rate (exact); a JS number is taken as
+  // its shortest decimal form, like any other D(number) input.
+  Money.prototype.convert = function (to, rate, mode) {
+    var rt = typeof rate;
+    if (!(rt === "string" || (rt === "number" && isFinite(rate)) || isDec(rate))) {
+      throw new Error("convert: rate must be a finite number");
+    }
+    var r;
+    try { r = D(rate); } catch (e) { throw new Error("convert: rate must be a finite number"); }
+    if (!r.is_positive()) throw new Error("convert: rate must be greater than 0");
+    var cur = String(to).toUpperCase();
+    if (cur === this.c) throw new Error("convert: already " + cur);
+    try {
+      return fromDec(D(this.a).mul(r), cur, mode);
+    } catch (e) {
+      throw new Error("convert: " + e.message);
+    }
+  };
+
   // ---- allocation (largest-remainder, penny-safe) -----------------------
   function allocate_weights(self, weights) {
     var raw = __decimal("allocate", self.a, String(exponentOf(self.c)), JSON.stringify(weights));

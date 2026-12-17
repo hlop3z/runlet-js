@@ -200,3 +200,70 @@ fn money_currency_exponent_table() {
         "unknown currency throws: {bad}"
     );
 }
+
+/// `convert` multiplies by a caller-supplied rate (1 unit of this currency = `rate` units of
+/// `to`) and rounds to the target currency's minor unit; bad inputs throw `convert: …`.
+#[test]
+fn money_convert() {
+    let ok = run_script(
+        "function handler() { return json({ \
+               eur: $('100.00','USD').convert('EUR','0.9234'), \
+               jpy: $('100','USD').convert('JPY','157.456').to_string(), \
+               bhd: $('100','USD').convert('BHD','0.37605').to_string(), \
+               down: $('0.05','USD').convert('EUR','0.5','down').to_string(), \
+               dec: $('10','USD').convert('EUR', $std.decimal('0.5')).to_string() }); }",
+        None,
+    );
+    assert!(
+        ok.contains("\"eur\":{\"amount\":\"92.34\",\"currency\":\"EUR\",\"minor_units\":9234}"),
+        "{ok}"
+    );
+    assert!(ok.contains("\"jpy\":\"15746\""), "{ok}");
+    assert!(ok.contains("\"bhd\":\"37.605\""), "{ok}");
+    assert!(ok.contains("\"down\":\"0.02\""), "{ok}");
+    assert!(ok.contains("\"dec\":\"5.0\""), "{ok}");
+
+    let cases = [
+        ("convert('USD','1')", "convert: already USD"),
+        ("convert('EUR','0')", "convert: rate must be greater than 0"),
+        (
+            "convert('EUR','-1')",
+            "convert: rate must be greater than 0",
+        ),
+        ("convert('XXX','1')", "convert: unknown currency: XXX"),
+        (
+            "convert('EUR','1','sideways')",
+            "convert: unknown rounding mode: 'sideways'",
+        ),
+        (
+            "convert('EUR','abc')",
+            "convert: rate must be a finite number",
+        ),
+        (
+            "convert('EUR', NaN)",
+            "convert: rate must be a finite number",
+        ),
+        (
+            "convert('EUR', Infinity)",
+            "convert: rate must be a finite number",
+        ),
+        (
+            "convert('EUR', null)",
+            "convert: rate must be a finite number",
+        ),
+        ("convert('EUR')", "convert: rate must be a finite number"),
+    ];
+    for (call, msg) in cases {
+        let out = run_script(
+            &format!(
+                "function handler() {{ try {{ $('100','USD').{call}; return json(null, 'no throw'); }} \
+                 catch (e) {{ return json({{ m: e.message }}); }} }}"
+            ),
+            None,
+        );
+        assert!(
+            out.contains(&format!("\"m\":\"{msg}\"")),
+            "{call} -> {msg}: {out}"
+        );
+    }
+}
