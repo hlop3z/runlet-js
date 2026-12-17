@@ -387,7 +387,7 @@ fn datetime_add(payload: &Value) -> Result<Value, String> {
 
 /// What to do when a local wall-clock time falls in a DST gap (does not exist in the zone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Gap {
+pub(super) enum Gap {
     /// Fail — the caller named a time that does not exist (`from`).
     Reject,
     /// Read it with the pre-transition offset, i.e. move forward by the gap (arithmetic results).
@@ -416,7 +416,7 @@ fn datetime_parts(payload: &Value) -> Result<Value, String> {
 }
 
 /// The calendar quarter (1–4) of a month (1–12).
-fn quarter_of(month: i8) -> Result<i8, String> {
+pub(super) fn quarter_of(month: i8) -> Result<i8, String> {
     month
         .checked_sub(1)
         .and_then(|zero_based| zero_based.checked_div(3))
@@ -445,7 +445,7 @@ fn datetime_boundary(payload: &Value, end: bool) -> Result<Value, String> {
 }
 
 /// The boundary calendar date for `unit` (start, or end when `end`), given the local date.
-fn boundary_date(date: Date, unit: &str, end: bool) -> Result<Date, String> {
+pub(super) fn boundary_date(date: Date, unit: &str, end: bool) -> Result<Date, String> {
     match unit {
         "day" => Ok(date),
         "week" => week_boundary(date, end),
@@ -555,7 +555,7 @@ fn datetime_format(payload: &Value) -> Result<Value, String> {
 
 /// Substitutes the numeric field tokens in `pattern` with zero-padded values from `local`,
 /// greedily matching the longest token first; unmatched characters pass through verbatim.
-fn render_pattern(pattern: &str, local: &DateTime) -> String {
+pub(super) fn render_pattern(pattern: &str, local: &DateTime) -> String {
     let year = local.year();
     let two_digit_year = year.rem_euclid(100);
     let tokens: [(&str, String); 8] = [
@@ -609,7 +609,7 @@ fn datetime_diff(payload: &Value) -> Result<Value, String> {
 }
 
 /// Epoch millis → the UTC civil datetime, erroring outside the civil range.
-fn utc_civil(ms: i64) -> Result<DateTime, String> {
+pub(super) fn utc_civil(ms: i64) -> Result<DateTime, String> {
     EPOCH
         .checked_add(SignedDuration::from_millis(ms))
         .map_err(|_err| OUT_OF_RANGE.to_owned())
@@ -628,7 +628,7 @@ fn supported(civil: DateTime) -> Result<DateTime, String> {
 /// A UTC civil datetime → epoch millis, flooring any sub-millisecond part (toward the past, so
 /// pre-1970 instants round the same way as post-1970 ones) **before** the range check, so the last
 /// millisecond of 9999 with extra fraction digits is still in range.
-fn civil_ms(utc: DateTime) -> Result<i64, String> {
+pub(super) fn civil_ms(utc: DateTime) -> Result<i64, String> {
     let ms = EPOCH
         .duration_until(utc)
         .as_nanos()
@@ -639,7 +639,7 @@ fn civil_ms(utc: DateTime) -> Result<i64, String> {
 }
 
 /// The local civil datetime and UTC offset of instant `ms` in `tz`.
-fn local_at(ms: i64, tz: &TimeZone) -> Result<(DateTime, Offset), String> {
+pub(super) fn local_at(ms: i64, tz: &TimeZone) -> Result<(DateTime, Offset), String> {
     let offset = offset_at(tz, ms)?;
     let local = utc_civil(ms)?
         .checked_add(SignedDuration::from_secs(i64::from(offset.seconds())))
@@ -663,7 +663,7 @@ fn offset_at(tz: &TimeZone, ms: i64) -> Result<Offset, String> {
 }
 
 /// Resolves the optional IANA `zone` field to a timezone (UTC when absent). Unknown name → error.
-fn resolve_zone(payload: &Value) -> Result<TimeZone, String> {
+pub(super) fn resolve_zone(payload: &Value) -> Result<TimeZone, String> {
     payload
         .get("zone")
         .and_then(Value::as_str)
@@ -674,7 +674,7 @@ fn resolve_zone(payload: &Value) -> Result<TimeZone, String> {
 /// don't depend on the machine). Names are **case-sensitive**: the name is kept on the value and
 /// flows into outputs, and downstream consumers (Java `ZoneId`, Python `zoneinfo` on Linux) reject
 /// a mis-cased name — so `asia/tokyo` fails here with a hint instead of failing there.
-fn parse_zone(name: &str) -> Result<TimeZone, String> {
+pub(super) fn parse_zone(name: &str) -> Result<TimeZone, String> {
     let tz = TimeZone::get(name).map_err(|_err| format!("unknown timezone: '{name}'"))?;
     if is_known_zone_name(name) {
         Ok(tz)
@@ -701,7 +701,7 @@ fn is_known_zone_name(name: &str) -> bool {
 
 /// Localizes a civil datetime into `tz` and returns its epoch millis. A fold (DST fall-back)
 /// takes the earlier instant; a gap (a local time that does not exist) follows `gap`.
-fn from_local(tz: &TimeZone, local: DateTime, gap: Gap) -> Result<i64, String> {
+pub(super) fn from_local(tz: &TimeZone, local: DateTime, gap: Gap) -> Result<i64, String> {
     let offset = match tz.to_ambiguous_timestamp(supported(local)?).offset() {
         AmbiguousOffset::Unambiguous { offset } => offset,
         // The pre-transition offset is the larger one on a fall-back, i.e. the earlier instant; on
