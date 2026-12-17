@@ -229,3 +229,25 @@ fn null_arrays_rejected() {
         );
     }
 }
+
+#[test]
+fn live_with_expect_requests_errors() {
+    let msg = err_of(r#"{"cases": [{"name": "c", "live": true, "expect": {"requests": []}}]}"#);
+    assert!(
+        msg.contains("expect.requests") && msg.contains("live"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn fixture_body_null_is_kept_as_explicit_null() {
+    let files = load_one(
+        r#"{"cases": [{"name": "c", "allowed_hosts": ["x"], "expect": {"data": 1},
+            "http": [{"request": {"method": "POST", "url": "https://x", "body": null}, "response": {}},
+                     {"request": {"method": "GET", "url": "https://x"}, "response": {}}]}]}"#,
+    )
+    .unwrap();
+    let http = &files[0].cases[0].http;
+    assert_eq!(http[0].request.body, Some(serde_json::Value::Null));
+    assert_eq!(http[1].request.body, None);
+}

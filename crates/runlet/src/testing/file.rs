@@ -30,6 +30,34 @@ pub(crate) const CASE_FIELDS: &[&str] = &[
     "match",
 ];
 
+/// The JSON field names an [`Expect`] accepts.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the schema drift test reads it")
+)]
+pub(crate) const EXPECT_FIELDS: &[&str] = &["data", "error", "effects", "logs", "requests"];
+
+/// The JSON field names a [`Fixture`] accepts.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the schema drift test reads it")
+)]
+pub(crate) const FIXTURE_FIELDS: &[&str] = &["request", "response", "times"];
+
+/// The JSON field names a [`FixtureRequest`] accepts.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the schema drift test reads it")
+)]
+pub(crate) const REQUEST_FIELDS: &[&str] = &["method", "url", "body", "headers"];
+
+/// The JSON field names a [`FixtureResponse`] accepts.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the schema drift test reads it")
+)]
+pub(crate) const RESPONSE_FIELDS: &[&str] = &["status", "body"];
+
 /// One test file: a list of cases.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,7 +158,8 @@ pub(crate) struct FixtureRequest {
     pub(crate) method: String,
     /// Full URL.
     pub(crate) url: String,
-    /// Optional body to match.
+    /// Optional body to match; an explicit `null` means "the request had no body".
+    #[serde(default, deserialize_with = "present")]
     pub(crate) body: Option<Value>,
     /// Optional headers to match.
     pub(crate) headers: Option<BTreeMap<String, String>>,
@@ -289,6 +318,9 @@ fn validate(case: &mut Case) -> Result<(), String> {
     }
     if case.live && !case.http.is_empty() {
         return Err("`live: true` cannot be combined with `http` fixtures".to_owned());
+    }
+    if case.live && case.expect.requests.is_some() {
+        return Err("`expect.requests` cannot be used with `live: true`".to_owned());
     }
     let expect = &case.expect;
     if expect.data.is_none()

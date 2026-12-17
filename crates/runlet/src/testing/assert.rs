@@ -181,14 +181,15 @@ fn check_list(
     }
 }
 
-/// A recorded request as `{method, url, body?, headers}`.
+/// A recorded request as `{method, url, body, headers}`; `body` is `null` when it had none.
 fn request_json(request: &RecordedRequest) -> Value {
     let mut map = Map::new();
     drop(map.insert("method".to_owned(), json!(request.method)));
     drop(map.insert("url".to_owned(), json!(request.url)));
-    if let Some(body) = &request.body {
-        drop(map.insert("body".to_owned(), body.clone()));
-    }
+    drop(map.insert(
+        "body".to_owned(),
+        request.body.clone().unwrap_or(Value::Null),
+    ));
     drop(map.insert("headers".to_owned(), json!(request.headers)));
     Value::Object(map)
 }
@@ -210,7 +211,7 @@ fn check_requests(want: &[Value], http: Option<&FixtureReport>, out: &mut Vec<Mi
     let Some(report) = http else {
         out.push(
             Mismatch::new("requests", Value::Array(want.to_vec()), Value::Null)
-                .with_note("requests can only be asserted with fixtures"),
+                .with_note("requests cannot be asserted on live cases"),
         );
         return;
     };
@@ -242,7 +243,7 @@ fn check_requests(want: &[Value], http: Option<&FixtureReport>, out: &mut Vec<Mi
     }
 }
 
-/// Unmatched requests and unused fixtures are failures.
+/// Unmatched requests and fixtures that did not answer exactly `times` requests are failures.
 fn check_http(report: &FixtureReport, out: &mut Vec<Mismatch>) {
     for request in &report.unmatched {
         out.push(
@@ -252,10 +253,12 @@ fn check_http(report: &FixtureReport, out: &mut Vec<Mismatch>) {
             )),
         );
     }
-    for index in &report.unused {
+    for fixture in &report.unused {
         out.push(
-            Mismatch::new("http", json!(index), Value::Null)
-                .with_note(format!("fixture {index} was never used")),
+            Mismatch::new("http", json!(fixture.index), Value::Null).with_note(format!(
+                "http[{}] ({} {}) answered {} of {}",
+                fixture.index, fixture.method, fixture.url, fixture.answered, fixture.times
+            )),
         );
     }
 }

@@ -119,8 +119,56 @@ fn unused_fixture_reported() {
     ]);
     drop(send(&t, "GET", "https://b", "", &BTreeMap::new()).unwrap());
     let report = t.finish();
-    assert_eq!(report.unused, vec![0]);
+    assert_eq!(report.unused.len(), 1);
+    assert_eq!(report.unused[0].index, 0);
+    assert_eq!((report.unused[0].answered, report.unused[0].times), (0, 1));
     assert!(report.unmatched.is_empty());
+}
+
+#[test]
+fn partially_used_fixture_is_unused() {
+    let f = fixture(json!({
+        "request": {"method": "GET", "url": "https://a"}, "response": {}, "times": 3
+    }));
+    let t = FixtureTransport::new(vec![f]);
+    drop(send(&t, "GET", "https://a", "", &BTreeMap::new()).unwrap());
+    let report = t.finish();
+    assert_eq!(report.unused.len(), 1);
+    let unused = &report.unused[0];
+    assert_eq!(
+        (
+            unused.index,
+            unused.answered,
+            unused.times,
+            unused.url.as_str()
+        ),
+        (0, 1, 3, "https://a")
+    );
+}
+
+#[test]
+fn fully_used_fixture_is_not_unused() {
+    let f = fixture(json!({
+        "request": {"method": "GET", "url": "https://a"}, "response": {}, "times": 2
+    }));
+    let t = FixtureTransport::new(vec![f]);
+    let h = BTreeMap::new();
+    drop(send(&t, "GET", "https://a", "", &h).unwrap());
+    drop(send(&t, "GET", "https://a", "", &h).unwrap());
+    assert!(t.finish().unused.is_empty());
+}
+
+#[test]
+fn body_null_matches_only_bodyless_requests() {
+    let f = fixture(json!({
+        "request": {"method": "POST", "url": "https://a", "body": null},
+        "response": {}, "times": 1
+    }));
+    let t = FixtureTransport::new(vec![f]);
+    let h = BTreeMap::new();
+    assert!(send(&t, "POST", "https://a", r#"{"k":1}"#, &h).is_err());
+    assert!(send(&t, "POST", "https://a", "null", &h).is_err());
+    assert!(send(&t, "POST", "https://a", "", &h).is_ok());
 }
 
 #[test]

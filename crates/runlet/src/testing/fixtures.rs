@@ -40,8 +40,23 @@ pub(crate) struct FixtureReport {
     pub(crate) requests: Vec<RecordedRequest>,
     /// The requests that matched no fixture.
     pub(crate) unmatched: Vec<RecordedRequest>,
-    /// Indexes of fixtures that never matched.
-    pub(crate) unused: Vec<usize>,
+    /// Fixtures that did not answer exactly `times` requests.
+    pub(crate) unused: Vec<UnusedFixture>,
+}
+
+/// A fixture that answered fewer requests than its `times`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnusedFixture {
+    /// Position in the case's `http` list.
+    pub(crate) index: usize,
+    /// Fixture request method.
+    pub(crate) method: String,
+    /// Fixture request URL.
+    pub(crate) url: String,
+    /// Requests it answered.
+    pub(crate) answered: u32,
+    /// Requests it had to answer.
+    pub(crate) times: u32,
 }
 
 /// Mutable transport state.
@@ -80,18 +95,26 @@ impl FixtureTransport {
         }
     }
 
-    /// Snapshot of what was requested and which fixtures went unused.
+    /// Snapshot of what was requested and which fixtures were not fully used.
     pub(crate) fn finish(&self) -> FixtureReport {
         let state = self.lock_recovering();
         FixtureReport {
             requests: state.requests.clone(),
             unmatched: state.unmatched.clone(),
             unused: state
-                .hits
+                .fixtures
                 .iter()
+                .zip(&state.remaining)
+                .zip(&state.hits)
                 .enumerate()
-                .filter(|&(_, &hits)| hits == 0)
-                .map(|(index, _)| index)
+                .filter(|&(_, ((_, &left), _))| left > 0)
+                .map(|(index, ((fixture, _), &answered))| UnusedFixture {
+                    index,
+                    method: fixture.request.method.clone(),
+                    url: fixture.request.url.clone(),
+                    answered,
+                    times: fixture.times,
+                })
                 .collect(),
         }
     }
@@ -116,10 +139,15 @@ fn matches(fixture: &Fixture, recorded: &RecordedRequest, raw_body_is_json: bool
     if !want.method.eq_ignore_ascii_case(&recorded.method) || want.url != recorded.url {
         return false;
     }
-    if let Some(body) = &want.body
-        && (!raw_body_is_json || recorded.body.as_ref() != Some(body))
-    {
-        return false;
+    match &want.body {
+        // `"body": null`: the request must have had no body at all.
+        Some(Value::Null) if recorded.body.is_some() => return false,
+        Some(Value::Null) | None => {}
+        Some(body) => {
+            if !raw_body_is_json || recorded.body.as_ref() != Some(body) {
+                return false;
+            }
+        }
     }
     want.headers.as_ref().is_none_or(|headers| {
         headers.iter().all(|(name, value)| {

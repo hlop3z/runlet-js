@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::assert::{Mismatch, check_case, json_matches};
 use super::file::{Expect, MatchMode};
-use super::fixtures::{FixtureReport, RecordedRequest};
+use super::fixtures::{FixtureReport, RecordedRequest, UnusedFixture};
 
 fn expect(value: Value) -> Expect {
     serde_json::from_value(value).unwrap()
@@ -25,7 +25,7 @@ fn request(method: &str, url: &str, body: Option<Value>) -> RecordedRequest {
         method: method.to_owned(),
         url: url.to_owned(),
         body,
-        headers: BTreeMap::from([("Content-Type".to_owned(), "application/json".to_owned())]),
+        headers: BTreeMap::from([("X-Trace".to_owned(), "abc".to_owned())]),
     }
 }
 
@@ -145,7 +145,7 @@ fn requests_order_matters_and_headers_are_case_insensitive() {
         request("POST", "https://a/2", Some(json!({"k": 1}))),
     ]);
     let ok = expect(json!({"data": null, "requests": [
-        {"method": "GET", "url": "https://a/1", "headers": {"content-type": "application/json"}},
+        {"method": "GET", "url": "https://a/1", "headers": {"x-trace": "abc"}},
         {"method": "POST", "url": "https://a/2", "body": {"k": 1}}]}));
     let envelope = env(Value::Null, Value::Null);
     assert!(check_case(&ok, MatchMode::Equal, &envelope, Some(&report)).is_empty());
@@ -170,7 +170,7 @@ fn requests_without_fixtures_is_a_mismatch() {
     assert_eq!(fields(&found), ["requests"]);
     assert_eq!(
         found.first().and_then(|m| m.note.as_deref()),
-        Some("requests can only be asserted with fixtures")
+        Some("requests cannot be asserted on live cases")
     );
 }
 
@@ -179,7 +179,13 @@ fn unmatched_and_unused_produce_http_mismatches() {
     let want = expect(json!({"data": null}));
     let mut rep = report(vec![request("GET", "https://a/x", None)]);
     rep.unmatched = rep.requests.clone();
-    rep.unused = vec![2];
+    rep.unused = vec![UnusedFixture {
+        index: 2,
+        method: "GET".to_owned(),
+        url: "https://a/z".to_owned(),
+        answered: 1,
+        times: 3,
+    }];
     let found = check_case(
         &want,
         MatchMode::Equal,
@@ -189,5 +195,33 @@ fn unmatched_and_unused_produce_http_mismatches() {
     assert_eq!(fields(&found), ["http", "http"]);
     let notes: Vec<_> = found.iter().filter_map(|m| m.note.clone()).collect();
     assert!(notes.first().is_some_and(|n| n.contains("GET https://a/x")));
-    assert!(notes.get(1).is_some_and(|n| n.contains("fixture 2")));
+    assert!(
+        notes
+            .get(1)
+            .is_some_and(|n| n == "http[2] (GET https://a/z) answered 1 of 3")
+    );
+}
+
+#[test]
+fn requests_body_null_matches_bodyless_request() {
+    let report = report(vec![
+        request("GET", "https://a/1", None),
+        request("POST", "https://a/2", Some(json!({"k": 1}))),
+    ]);
+    let envelope = env(Value::Null, Value::Null);
+    let ok = expect(json!({"data": null, "requests": [
+        {"method": "GET", "body": null}, {"method": "POST", "body": {"k": 1}}]}));
+    assert!(check_case(&ok, MatchMode::Equal, &envelope, Some(&report)).is_empty());
+    let bad = expect(json!({"data": null, "requests": [
+        {"method": "GET"}, {"method": "POST", "body": null}]}));
+    let found = check_case(&bad, MatchMode::Equal, &envelope, Some(&report));
+    assert_eq!(fields(&found), ["requests[1]"]);
+}
+
+#[test]
+fn zero_requests_expectation_passes_with_empty_report() {
+    let want = expect(json!({"data": null, "requests": []}));
+    let rep = report(vec![]);
+    let envelope = env(Value::Null, Value::Null);
+    assert!(check_case(&want, MatchMode::Equal, &envelope, Some(&rep)).is_empty());
 }
