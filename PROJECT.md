@@ -36,7 +36,7 @@ A gateway in front owns identity, authz, quota, billing and log routing.
   or (b) an embedder's own `CapabilityDef` routed through `$std.io` and the fail-closed mux. The
   box links no driver and holds no backend credential.
 - **Profiles:** `Full` gives capabilities plus ambient clock and entropy. `Deterministic`
-  *removes* (it does not stub) all I/O, `now`, `uuid`, `Math.random` and no-argument `Date`,
+  *removes* (it does not stub) all I/O (bar `http` served by a deterministic fixture transport), `now`, `uuid`, `Math.random` and no-argument `Date`,
   so `data` and `effects` are reproducible.
 - **CLI subcommands:** the `runlet` binary also has `run` (one script, prints the envelope) and
   `test` (JSON cases; exit 0 pass / 1 failure / 2 usage, config or file error), both in-process
@@ -46,7 +46,7 @@ A gateway in front owns identity, authz, quota, billing and log routing.
   `Invocation::http_transport(Arc<dyn HttpTransport>)` replaces the real `reqwest` path (None =
   real, as the server always does). The `allowed_hosts`, scheme, op-count and metering checks stay
   above the transport; the SSRF/DNS check lives in the real one. Under `Deterministic`, `http`
-  is injected only when the transport reports `is_deterministic()` (the fixture transport does).
+  is injected only when the transport reports `is_deterministic()` (the fixture transport does). That is the one exception to `Deterministic`'s "all I/O removed" rule.
   The test-file format and fixture transport live in `runlet`, not core.
 - **Caller security:** a bearer token, checked in constant time, plus network placement. The
   box refuses to start on a non-loopback bind without a token.
@@ -86,17 +86,22 @@ A gateway in front owns identity, authz, quota, billing and log routing.
   - Format: `{"cases": [...]}`, every object `deny_unknown_fields`, no `sys`/`config`. Case:
     `name` (unique), `context`, `profile` (default `deterministic`), `allowed_hosts`, `currency`,
     `http` fixtures, `live`, `expect`, `match` (`equal` | `subset`). Schema:
-    `container/test-file.schema.json`; a unit test pins its case fields to `CASE_FIELDS`.
+    `container/test-file.schema.json`; a unit test pins the `case`, `expect`, `fixture`, `request`
+    and `response` property names to the loader's field consts.
   - `expect` needs at least one of `data`, `error`, `effects`, `logs`, `requests`. `data: null`
     expects null; `error: null` is absent (and an absent `error` fails on any error);
     `effects`/`logs`/`requests: null` is a file error. `error` is always a subset match. Numbers
     compare by value. `logs` ignore `seq` and `offset_us`. `meta` is never asserted.
   - Fixtures: method (case-insensitive) + exact URL, optional JSON `body` (a non-JSON request body
     never matches) and subset `headers`; `response.status` default 200, `body` string as-is else
-    JSON-encoded; `times` default 1. First matching fixture with uses left wins.
+    JSON-encoded; `times` default 1; `body: null` matches only a body-less request. First matching fixture with
+    uses left wins.
   - An unmatched request is the in-band `HTTP_NO_FIXTURE` and fails the case; a fixture never
-    used fails the case; no silent network fallback. `expect.requests` is ordered, exact count,
-    each subset-matched, non-live only.
+    used fails the case (a fixture must answer exactly `times` requests; answering fewer fails);
+    no silent network fallback. `expect.requests` is ordered, exact count, each subset-matched,
+    non-live only (a `live: true` case setting it is a file error); `[]` asserts no calls. The
+    headers `content-type`, `content-length`, `host`, `transfer-encoding` are stripped before the
+    transport sees a request, so fixture `headers` on them never match.
   - `live: true` cases run only with `--live`, force `profile: full`, cannot have fixtures.
   - Secrets come only from `--sys <file>` (conventionally `runlet.sys.json`, gitignored).
   - Example project and CI step: `examples/pricing-tests` (the integration workflow runs it).

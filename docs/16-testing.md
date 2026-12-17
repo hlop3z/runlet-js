@@ -25,7 +25,7 @@ runlet run <script|key> [options]      run one script and print its result
     --sys <file>                       JSON `sys` value (secrets live here)
     --config <file>                    server config (default: config.json)
 runlet test [prefix...] [options]      run script test cases
-    --live                             use the real network instead of fixtures
+    --live                             also run `live: true` cases against the real network (other cases still use fixtures)
     --sys <file>                       JSON `sys` value (secrets live here)
     --config <file>                    server config (default: config.json)
     -v, --verbose                      print each case's full envelope (passing cases always print)
@@ -137,26 +137,32 @@ calling a host it is not allowed to reach.
 - `request.method` and `request.url` are required. The method is case-insensitive; the URL is
   matched exactly, including the query string the script built.
 - `request.body` (optional) is JSON, compared by equality with the parsed request body. A request
-  body that is not valid JSON never matches a fixture that specifies `body`.
-- `request.headers` (optional) is a subset match; header names are case-insensitive.
+  body that is not valid JSON never matches a fixture that specifies `body`. `"body": null`
+  means "the request had no body"; omit `body` to match any body.
+- `request.headers` (optional) is a subset match; header names are case-insensitive. The headers
+  `content-type`, `content-length`, `host` and `transfer-encoding` are stripped before the
+  transport sees the request, so fixture `headers` on them never match.
 - `response.status` defaults to `200`. `response.body` is any JSON value: a string is sent as-is,
   anything else is JSON-encoded, so the script sees it as `res.data`. Response headers are not
   part of fixtures because scripts cannot read them.
-- `times` (default `1`, minimum `1`) is how many requests the fixture may answer. Each request
-  takes the first matching fixture that still has uses left.
+- `times` (default `1`, minimum `1`) is how many requests the fixture must answer: exactly that
+  many. Each request takes the first matching fixture that still has uses left.
 
 Failure rules:
 
 - A request that matches no fixture returns the in-band `{ status: 0, error }` with code
   `HTTP_NO_FIXTURE` to the script, and the case fails regardless of `expect`. Nothing ever falls
   back to the real network.
-- A fixture that never matched any request fails the case: it is stale or wrong.
+- A fixture that answered fewer than its `times` requests (including none) fails the case: it is
+  stale or wrong. The report says e.g. `http[1] (GET <url>) answered 1 of 3`.
 
 ### `expect.requests`
 
 Asserts the requests the script made, in order, with an exact count. Each entry is
 subset-matched against the recorded request (`method`, `url`, optional `body` and `headers`;
-header names case-insensitive). It applies to non-live cases only.
+header names case-insensitive; `"body": null` matches a request with no body). It applies to
+non-live cases only (a `live: true` case that sets it is a file error), and `[]` asserts that no
+calls were made.
 
 ## Live cases
 

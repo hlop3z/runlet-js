@@ -90,7 +90,7 @@
         "requests": {
           "type": "array",
           "items": { "$ref": "#/$defs/request" },
-          "description": "HTTP requests the script made, in order, exact count, each subset-matched. Only with http fixtures."
+          "description": "HTTP requests the script made, in order, exact count, each subset-matched. Non-live cases only; [] asserts no calls were made."
         }
       }
     },
@@ -119,7 +119,7 @@
           "type": "integer",
           "minimum": 1,
           "default": 1,
-          "description": "How many requests this fixture may answer."
+          "description": "How many requests this fixture must answer: exactly this many, or the case fails."
         }
       }
     },
@@ -134,12 +134,12 @@
           "description": "Exact, including the query string the script built."
         },
         "body": {
-          "description": "JSON, compared by equality with the parsed request body."
+          "description": "JSON, compared by equality with the parsed request body. null means the request had no body."
         },
         "headers": {
           "type": "object",
           "additionalProperties": { "type": "string" },
-          "description": "Subset match; header names are case-insensitive."
+          "description": "Subset match; header names are case-insensitive. content-type, content-length, host and transfer-encoding are stripped before matching, so they never match."
         }
       }
     }

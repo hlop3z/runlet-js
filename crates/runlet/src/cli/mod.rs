@@ -25,7 +25,7 @@ usage:
       --sys <file>                       JSON `sys` value (secrets live here)
       --config <file>                    server config (default: config.json)
   runlet test [prefix...] [options]      run script test cases
-      --live                             use the real network instead of fixtures
+      --live                             also run `live: true` cases against the real network
       --sys <file>                       JSON `sys` value (secrets live here)
       --config <file>                    server config (default: config.json)
       -v, --verbose                      print each case's full envelope (passing cases always print)
