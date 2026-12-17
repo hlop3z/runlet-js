@@ -486,3 +486,45 @@ fn full_profile_has_now() {
     assert!(out.contains("\"hasNow\":true"), "{out}");
     assert!(out.contains("\"positive\":true"), "{out}");
 }
+
+/// String operands are parsed, not coerced to NaN (which made every comparison false/equal).
+#[test]
+fn string_operands_compare_correctly() {
+    let out = run_script(
+        "function handler() { \
+           const d = $std.datetime.parse('2026-07-10T00:00:00Z'); \
+           return json({ eqFar: d.eq('2099-01-01'), lt: d.lt('2099-01-01'), \
+             eqSame: d.eq('2026-07-10T00:00:00Z'), between: d.is_between('2026-07-01', '2026-07-31'), \
+             diff: d.diff('2026-07-08T00:00:00Z').days, diffIn: d.diff_in('2026-07-08', 'days') }); }",
+    );
+    assert!(
+        out.contains("\"eqFar\":false") && out.contains("\"lt\":true"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"eqSame\":true") && out.contains("\"between\":true"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"diff\":2") && out.contains("\"diffIn\":2"),
+        "{out}"
+    );
+}
+
+/// Operands that are neither a datetime, an integer epoch-ms nor a date string throw.
+#[test]
+fn invalid_operands_throw() {
+    let out = run_script(
+        "function handler() { \
+           const d = $std.datetime.parse('2026-07-10T00:00:00Z'); \
+           function msg(f) { try { f(); return 'no error'; } catch (e) { return String(e.message); } } \
+           return json({ eq: msg(() => d.eq('not a date')), lt: msg(() => d.lt(NaN)), \
+             cmp: msg(() => d.cmp({})), diff: msg(() => d.diff(1.5)) }); }",
+    );
+    assert!(!out.contains("no error"), "{out}");
+    assert!(!out.contains("\"eq\":\"\""), "{out}");
+    for key in ["lt", "cmp", "diff"] {
+        let needle = format!("\"{key}\":\"datetime: expected");
+        assert!(out.contains(&needle), "{key}: {out}");
+    }
+}

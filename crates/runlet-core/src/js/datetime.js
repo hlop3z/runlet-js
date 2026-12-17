@@ -35,9 +35,13 @@
     return self._parts;
   }
 
-  // Epoch millis of another operand: a datetime value or a raw epoch-millis number.
+  // Epoch millis of another operand: a datetime value, an integer epoch-millis number, or a date
+  // string (parsed, never coerced). Anything else throws rather than silently becoming NaN.
   function msOf(other) {
-    return isDateTime(other) ? other.ms : Number(other);
+    if (isDateTime(other)) return other.ms;
+    if (typeof other === "number" && Number.isInteger(other)) return other;
+    if (typeof other === "string") return parse(other).ms;
+    throw new Error("datetime: expected a datetime, epoch ms or date string");
   }
 
   // ---- calendar arithmetic ----------------------------------------------
