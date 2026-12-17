@@ -17,7 +17,7 @@ const DEFAULT_CONFIG: &str = "config.json";
 /// Usage text printed on `--help` and after a [`UsageError`].
 pub(crate) const USAGE: &str = "\
 usage:
-  runlet [serve] [--config <file>]       start the HTTP server (default: config.json)
+  runlet [serve [--config <file>]]       start the HTTP server (default: config.json)
   runlet run <script|key> [options]      run one script and print its result
       --context <file|->                 JSON context (a path, or `-` for stdin)
       --profile <full|deterministic>     engine profile (default: full)
@@ -28,7 +28,7 @@ usage:
       --live                             use the real network instead of fixtures
       --sys <file>                       JSON `sys` value (secrets live here)
       --config <file>                    server config (default: config.json)
-      -v, --verbose                      print passing cases too
+      -v, --verbose                      print each case's full envelope (passing cases always print)
   runlet help | --help                   show this text
 ";
 

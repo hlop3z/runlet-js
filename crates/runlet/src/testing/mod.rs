@@ -14,3 +14,5 @@ mod file_tests;
 mod fixtures_tests;
 #[cfg(test)]
 mod runner_tests;
+#[cfg(test)]
+mod schema_tests;

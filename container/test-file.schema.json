@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hlop3z/runlet-js/container/test-file.schema.json",
+  "title": "runlet test file",
+  "description": "A `runlet test` file: tests/<key>.json holds the cases for the script registered under <key>. See docs/16-testing.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["cases"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "cases": {
+      "type": "array",
+      "description": "Cases run in file order. Names must be unique within the file.",
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "$defs": {
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "expect"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique within the file."
+        },
+        "context": {
+          "type": "object",
+          "default": {},
+          "description": "The handler's ctx."
+        },
+        "profile": {
+          "enum": ["deterministic", "full"],
+          "default": "deterministic",
+          "description": "Engine profile. Use full when the script needs the clock or entropy."
+        },
+        "allowed_hosts": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Hosts $std.http may reach. Required (non-empty) when the case has http fixtures."
+        },
+        "currency": {
+          "type": "string",
+          "description": "Per-case config.currency; defaults to the operator default_currency."
+        },
+        "http": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/fixture" },
+          "default": [],
+          "description": "Canned HTTP exchanges served to $std.http. Not allowed with live: true."
+        },
+        "live": {
+          "type": "boolean",
+          "default": false,
+          "description": "Integration case: real network, runs only with --live, forces profile full, no fixtures."
+        },
+        "expect": { "$ref": "#/$defs/expect" },
+        "match": {
+          "enum": ["equal", "subset"],
+          "default": "equal",
+          "description": "Comparison for data, effects and logs. error is always a subset."
+        }
+      }
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Only the keys present are checked, except error: when absent, any error fails the case.",
+      "properties": {
+        "data": {
+          "description": "Expected data. An explicit null means the script returned null."
+        },
+        "error": {
+          "type": ["object", "null"],
+          "description": "Subset of the expected error object (for example {\"code\": \"OUT_OF_STOCK\"}). null is the same as absent."
+        },
+        "effects": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "Expected emit() effects, in order, exact count."
+        },
+        "logs": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "Expected log entries; level, template, message and properties are compared, seq and offset_us are ignored."
+        },
+        "requests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/request" },
+          "description": "HTTP requests the script made, in order, exact count, each subset-matched. Only with http fixtures."
+        }
+      }
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "response"],
+      "properties": {
+        "request": { "$ref": "#/$defs/request" },
+        "response": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599,
+              "default": 200
+            },
+            "body": {
+              "description": "A string is sent as-is; any other JSON value is JSON-encoded."
+            }
+          }
+        },
+        "times": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "How many requests this fixture may answer."
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "url"],
+      "properties": {
+        "method": { "type": "string" },
+        "url": {
+          "type": "string",
+          "description": "Exact, including the query string the script built."
+        },
+        "body": {
+          "description": "JSON, compared by equality with the parsed request body."
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Subset match; header names are case-insensitive."
+        }
+      }
+    }
+  }
+}

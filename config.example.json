@@ -12,5 +12,7 @@
     "max_script_size": "1mb",
     "max_context_size": 0,
     "max_ops": 1500
-  }
+  },
+  "scripts_dir": "scripts",
+  "tests_dir": "tests"
 }

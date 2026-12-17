@@ -1,0 +1,59 @@
+{
+  "$schema": "../../../../container/test-file.schema.json",
+  "cases": [
+    {
+      "name": "prices three items at the live rate",
+      "context": { "sku": "A1", "qty": 3 },
+      "allowed_hosts": ["rates.example.com"],
+      "http": [
+        {
+          "request": { "method": "GET", "url": "https://rates.example.com/v1/A1" },
+          "response": { "status": 200, "body": { "price": "5.00" } }
+        }
+      ],
+      "expect": {
+        "data": { "sku": "A1", "total": "15.00", "currency": "USD" },
+        "effects": [{ "kind": "audit", "value": { "sku": "A1", "qty": 3, "total": "15.00" } }],
+        "requests": [{ "method": "GET", "url": "https://rates.example.com/v1/A1" }]
+      }
+    },
+    {
+      "name": "adds tax with penny-safe rounding",
+      "context": { "sku": "B2", "qty": 7, "tax_pct": 8.25 },
+      "allowed_hosts": ["rates.example.com"],
+      "http": [
+        {
+          "request": { "method": "GET", "url": "https://rates.example.com/v1/B2" },
+          "response": { "body": { "price": "19.99" } }
+        }
+      ],
+      "expect": {
+        "data": { "total": "151.47" },
+        "requests": [{ "method": "GET", "url": "https://rates.example.com/v1/B2" }]
+      },
+      "match": "subset"
+    },
+    {
+      "name": "rejects a zero quantity",
+      "context": { "sku": "A1", "qty": 0 },
+      "expect": {
+        "data": null,
+        "error": { "code": "INVALID_QTY" }
+      }
+    },
+    {
+      "name": "reports an unavailable rate",
+      "context": { "sku": "ZZ", "qty": 1 },
+      "allowed_hosts": ["rates.example.com"],
+      "http": [
+        {
+          "request": { "method": "GET", "url": "https://rates.example.com/v1/ZZ" },
+          "response": { "status": 404, "body": { "error": "unknown sku" } }
+        }
+      ],
+      "expect": {
+        "error": { "code": "RATE_UNAVAILABLE" }
+      }
+    }
+  ]
+}
