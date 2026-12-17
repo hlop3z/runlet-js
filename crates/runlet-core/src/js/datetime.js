@@ -113,15 +113,25 @@
     return wd === 6 || wd === 7; // Saturday or Sunday
   };
   DateTime.prototype.is_business_day = function () { return !this.is_weekend(); };
+  var MAX_BUSINESS_DAYS = 100000; // must equal the Rust cap
   DateTime.prototype.add_business_days = function (n) {
+    if (typeof n !== "number" || !Number.isInteger(n)) {
+      throw new Error("add_business_days: n must be an integer");
+    }
+    if (Math.abs(n) > MAX_BUSINESS_DAYS) {
+      throw new Error("add_business_days: |n| exceeds " + MAX_BUSINESS_DAYS);
+    }
     var step = n < 0 ? -1 : 1;
     var remaining = Math.abs(n);
-    var cur = this;
+    // Walk ISO weekdays in plain JS (no bridge call per day), then move the calendar date once.
+    var wd = partsOf(this).weekday;
+    var days = 0;
     while (remaining > 0) {
-      cur = cur.add({ days: step });
-      if (cur.is_business_day()) remaining--;
+      days += step;
+      wd = ((wd - 1 + step + 7) % 7) + 1;
+      if (wd < 6) remaining--;
     }
-    return cur;
+    return days === 0 ? this : this.add({ days: days });
   };
 
   // ---- comparison (never reads the ambient clock) ----------------------

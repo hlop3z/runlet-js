@@ -528,3 +528,29 @@ fn invalid_operands_throw() {
         assert!(out.contains(&needle), "{key}: {out}");
     }
 }
+
+/// `add_business_days` rejects non-integers and unbounded counts instead of looping or truncating.
+#[test]
+fn add_business_days_rejects_bad_n() {
+    let out = run_script(
+        "function handler() { \
+           const fri = $std.datetime.parse('2026-07-10T00:00:00Z'); \
+           function msg(f) { try { f(); return 'no error'; } catch (e) { return String(e.message); } } \
+           return json({ frac: msg(() => fri.add_business_days(1.5)), \
+             nan: msg(() => fri.add_business_days(NaN)), \
+             str: msg(() => fri.add_business_days('2')), \
+             big: msg(() => fri.add_business_days(100001)), \
+             neg: msg(() => fri.add_business_days(-100001)), \
+             ok: fri.add_business_days(100000).iso().length > 0 }); }",
+    );
+    assert!(!out.contains("no error"), "{out}");
+    for key in ["frac", "nan", "str"] {
+        let needle = format!("\"{key}\":\"add_business_days: n must be an integer");
+        assert!(out.contains(&needle), "{key}: {out}");
+    }
+    for key in ["big", "neg"] {
+        let needle = format!("\"{key}\":\"add_business_days: |n| exceeds 100000");
+        assert!(out.contains(&needle), "{key}: {out}");
+    }
+    assert!(out.contains("\"ok\":true"), "{out}");
+}
