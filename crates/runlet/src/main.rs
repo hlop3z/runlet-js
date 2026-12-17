@@ -11,13 +11,14 @@ mod status;
 mod telemetry;
 
 use std::env;
+use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 
 use rustls::crypto::aws_lc_rs;
 use tokio::runtime::Builder;
 
-use crate::cli::{Command, USAGE, UsageError};
+use crate::cli::{Command, RunArgs, USAGE, UsageError};
 
 /// Use `mimalloc` as the global allocator for better small-allocation performance.
 /// `QuickJS` benefits significantly (~20-40%) from this via the `rust-alloc` feature.
@@ -68,7 +69,19 @@ fn run_serve(config: &Path) -> ExitCode {
     }
 }
 
-/// Placeholder for `run` / `test` until their implementations land.
+/// Runs `runlet run`: prints the envelope to stdout; usage/config/input errors exit `2`.
+fn run_script(args: &RunArgs) -> ExitCode {
+    let mut stdout = io::stdout().lock();
+    match cli::run::run_command(args, &mut stdout) {
+        Ok(code) => code,
+        Err(err) => {
+            eprint_text(&format!("Error: {err}"));
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Placeholder for `test` until its implementation lands.
 fn not_yet_implemented(name: &str) -> ExitCode {
     eprint_text(&format!("`runlet {name}` is not yet implemented"));
     ExitCode::from(2)
@@ -98,7 +111,7 @@ fn main() -> ExitCode {
 
     match command {
         Command::Serve { config } => run_serve(&config),
-        Command::Run(_) => not_yet_implemented("run"),
+        Command::Run(run_args) => run_script(&run_args),
         Command::Test(_) => not_yet_implemented("test"),
         Command::Help => {
             print_text(USAGE);

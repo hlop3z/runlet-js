@@ -8,6 +8,9 @@ use std::slice::Iter;
 
 use runlet_core::Profile;
 
+pub(crate) mod envelope;
+pub(crate) mod run;
+
 /// Default config path shared by every subcommand.
 const DEFAULT_CONFIG: &str = "config.json";
 
@@ -194,4 +197,8 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Command, UsageError> {
 }
 
 #[cfg(test)]
+mod envelope_tests;
+#[cfg(test)]
 mod parse_tests;
+#[cfg(test)]
+mod run_tests;
