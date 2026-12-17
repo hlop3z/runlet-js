@@ -61,17 +61,11 @@ rquickjs = { version = "0.12", features = [
     "loader",
 ] }
 base64 = "0.22"
-# `clock` (⊇ `std` ⊇ `alloc`) — `$std` needs RFC-3339 formatting + `Utc::now`. Declared
-# directly so a `--no-default-features` core build (no driver crates) still has them, rather
-# than relying on a driver to enable them transitively.
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-# IANA timezone database for the `datetime` value-util's zoned views (the distroless image has no
-# `/usr/share/zoneinfo`, so tzdata must be compiled in). Full (unfiltered) db — Tier 5's whole point
-# is correctness for an open-ended set of tenant/customer zones. Chrono-native, MIT/Apache-2.0. See
-# the ADR in `openspec/changes/archive/2026-07-10-datetime-value-util/design.md`.
-# `default-features = false` matches
-# chrono's discipline; `filter-by-regex` stays a later config-only tightening if size ever bites.
-chrono-tz = { version = "0.10", default-features = false }
+# Calendar/timezone math for the `datetime` value-util. `tzdb-bundle-always` compiles the full IANA
+# database in (the distroless image has no `/usr/share/zoneinfo`, and results must not depend on the
+# host's tzdata); the system/zoneinfo lookups are left off for the same reason. Replaced chrono +
+# chrono-tz after both were declared unmaintained (RUSTSEC-2026-0543 / RUSTSEC-2026-0555).
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # `$std.crypto` hashing/HMAC/encoding and the bytecode-cache key — pure crypto, no network.
 hex = "0.4"
 hmac = "0.13"
