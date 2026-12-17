@@ -72,6 +72,11 @@ These are the difference between "internal demo" and "safe to point traffic at."
   a `NetworkPolicy`, a sidecar, or binding the scrape to the pod IP. Never route them from a
   public ingress.
 
+**Currencies.** The ISO 4217 list is a built-in default that the operator can adjust without a
+rebuild: `"currencies": { "add": { "XTS": 2 }, "disable": ["VES"] }` (or `allow` for a strict
+allowlist; `allow` and `disable` are mutually exclusive). Read at startup, so a change needs a
+restart, not a new image. A bad policy, or a `default_currency` outside the set, refuses to boot.
+
 ## 2. Resilience config (map the tiers to knobs)
 
 The full model is [resilience.md](design/resilience.md). The box owns the request-side tiers

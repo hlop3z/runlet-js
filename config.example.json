@@ -14,5 +14,6 @@
     "max_ops": 1500
   },
   "scripts_dir": "scripts",
-  "tests_dir": "tests"
+  "tests_dir": "tests",
+  "currencies": { "add": { "XTS": 2 }, "disable": ["VES"] }
 }

@@ -241,6 +241,11 @@ A gateway in front owns identity, authz, quota, billing and log routing.
   and `round_to`. Rounding modes are `half_up` (default), `half_even`, `up`, `down`, `ceil` and
   `floor`; an unknown mode throws. Panic-free (checked math gives catchable errors). Serializes
   to an exact string. The camelCase names throw.
+- **currency data:** built-in ISO 4217 defaults plus the operator `currencies` block (`add`,
+  and one of `allow`/`disable`; both together is a startup error, so there is no precedence).
+  Resolved once in `Config::load`, which also checks `default_currency` (uppercased) is in the
+  effective set; `boot` hands the table to `HostSettings.currencies`. runlet ships no locale or
+  symbol data. A per-request `config.currency` is not validated by the handler (design call).
 - **money (`$`):** a currency-bound amount. Currency comes from the argument, then
   `config.currency`, then operator `default_currency`, and otherwise throws. Precision is the
   ISO 4217 minor unit, never author-chosen. Arithmetic requires the same currency, with no
@@ -472,6 +477,11 @@ re-proposes them without knowing why they went.
 - **Stability filter:** only decades-stable checks with broad coverage ship. Registry-backed
   validators are permanent non-goals because the data rots.
 
+- **Operator-owned currencies (2026-12-17):** the currency list is volatile reference data (ISO
+  4217 Amendment 180 retired BGN/ANG-era entries and added XCG), so it lives in operator config
+  (`currencies`: `add`/`allow`/`disable`) over built-in defaults, not in the binary alone. Same
+  no-volatile-data principle as the value-util stability filter.
+
 ### Reversed (history — do not re-propose without new reasons)
 
 - **Trusted-edge tenant identity** (tenant headers, acting-scope tripwire, ES256 contract
@@ -487,6 +497,9 @@ re-proposes them without knowing why they went.
 - **OpenTelemetry SDK + OTLP trace export.** Reversed because push telemetry and its crates
   weren't worth the cost.
 - **`POST /batch`** with `before`/`after` lifecycle phases. Removed; the gateway fans out.
+- **`format()` currency-symbol table.** Removed on purpose: locale display (CLDR symbols) is
+  volatile data that belongs to the consumer's `Intl.NumberFormat`, and a shared `$` across 7
+  currencies was ambiguous. `format()` is `"USD 21.49"`. Do not re-propose.
 - **`s3` capability** with a shared pinned resolver. Removed; it kept a credential in the box.
 
 ## Tech stack
