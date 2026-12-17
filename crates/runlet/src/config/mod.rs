@@ -101,6 +101,16 @@ pub(crate) struct Config {
     /// per-request currency then throws a plain-language error asking for one.
     #[serde(default)]
     pub(crate) default_currency: Option<String>,
+    /// Directory of `runlet test` case files (`*.json`); a file's key is its relative path
+    /// without the extension. Default `tests`.
+    #[serde(default = "default_tests_dir")]
+    #[expect(dead_code, reason = "consumed by the runlet test runner (later task)")]
+    pub(crate) tests_dir: PathBuf,
+}
+
+/// serde default for [`Config::tests_dir`].
+fn default_tests_dir() -> PathBuf {
+    PathBuf::from("tests")
 }
 
 /// serde default for [`Config::timeout_retryable`] — retry a timeout unless the operator opts out.
@@ -128,6 +138,7 @@ impl Default for Config {
             timeout_retryable: default_timeout_retryable(),
             retry_after_seconds: default_retry_after_seconds(),
             default_currency: None,
+            tests_dir: default_tests_dir(),
         }
     }
 }

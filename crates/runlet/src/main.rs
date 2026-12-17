@@ -9,6 +9,7 @@ mod handler;
 mod serve;
 mod status;
 mod telemetry;
+mod testing;
 
 use std::env;
 use std::io;
