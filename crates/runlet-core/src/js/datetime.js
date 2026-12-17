@@ -105,8 +105,8 @@
     return (x.weeks || 0) * 7 + (x.days || 0);
   }
   // Clock units summed to exact milliseconds. Each present value must be a finite number
-  // (fractions allowed: 1.5 hours is 90 minutes) and the total whole milliseconds — a sub-ms
-  // remainder throws rather than being rounded away.
+  // (fractions allowed: 1.5 hours is 90 minutes) that is a whole number of milliseconds — a
+  // sub-ms remainder throws rather than being rounded away.
   var CLOCK_MS = [["hours", 3600000], ["minutes", 60000], ["seconds", 1000], ["ms", 1]];
   function fixedMs(delta, method) {
     var total = 0;
@@ -116,10 +116,13 @@
       if (typeof v !== "number" || !isFinite(v)) {
         throw new Error(method + ": " + CLOCK_MS[i][0] + " must be a number");
       }
-      total += v * CLOCK_MS[i][1];
-    }
-    if (isFinite(total) && Math.abs(total) <= Number.MAX_SAFE_INTEGER && !Number.isInteger(total)) {
-      throw new Error(method + ": duration finer than milliseconds");
+      // `v * m` carries float noise (1.1 h → 3960000.0000000005 ms); round, then dividing back to
+      // exactly `v` proves `v` is a whole number of ms ({ms: 0.5} → 0 / 1 !== 0.5 throws).
+      var m = CLOCK_MS[i][1];
+      var r = Math.round(v * m);
+      if (!isFinite(r)) throw new Error(method + ": duration out of range");
+      if (r / m !== v) throw new Error(method + ": duration finer than milliseconds");
+      total += r;
     }
     return checkSum(total, method);
   }

@@ -946,6 +946,10 @@ fn add_validates_delta_values() {
              tJsDate: msg(() => t.add(new Date(0))), \
              tMap: msg(() => t.sub(new Map())), \
              tOkFrac: t.add({ hours: 1.5 }).iso(), \
+             tOk11h: D.parse('2026-07-10T00:00:00Z').add({ hours: 1.1 }).iso(), \
+             tOk1005s: D.parse('2026-07-10T00:00:00Z').add({ seconds: 1.005 }).iso(), \
+             tOk23h: D.parse('2026-07-10T00:00:00Z').add({ hours: 2.3 }).iso(), \
+             tAddFine: msg(() => t.add({ seconds: 0.0005 })), \
              tOkUndef: t.add({ days: undefined, hours: 1 }).iso(), \
              tOkNullProto: t.add(Object.assign(Object.create(null), { days: 1 })).iso(), \
              dStr: msg(() => d.add({ weeks: '1' })), \
@@ -979,6 +983,10 @@ fn add_validates_delta_values() {
         ("tJsDate", add_obj),
         ("tMap", sub_obj),
         ("tOkFrac", "2026-01-01T01:30:00Z"),
+        ("tOk11h", "2026-07-10T01:06:00Z"),
+        ("tOk1005s", "2026-07-10T00:00:01.005Z"),
+        ("tOk23h", "2026-07-10T02:18:00Z"),
+        ("tAddFine", "add: duration finer than milliseconds"),
         ("tOkUndef", "2026-01-01T01:00:00Z"),
         ("tOkNullProto", "2026-01-02T00:00:00Z"),
         ("dStr", "add: weeks must be an integer"),
