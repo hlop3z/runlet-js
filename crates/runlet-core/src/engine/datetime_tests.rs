@@ -541,7 +541,7 @@ fn add_business_days_rejects_bad_n() {
              str: msg(() => fri.add_business_days('2')), \
              big: msg(() => fri.add_business_days(100001)), \
              neg: msg(() => fri.add_business_days(-100001)), \
-             ok: fri.add_business_days(100000).iso().length > 0 }); }",
+             ok: fri.add_business_days(100000).iso() }); }",
     );
     assert!(!out.contains("no error"), "{out}");
     for key in ["frac", "nan", "str"] {
@@ -552,5 +552,39 @@ fn add_business_days_rejects_bad_n() {
         let needle = format!("\"{key}\":\"add_business_days: |n| exceeds 100000");
         assert!(out.contains(&needle), "{key}: {out}");
     }
-    assert!(out.contains("\"ok\":true"), "{out}");
+    assert!(out.contains("\"ok\":\"2409-10-30T00:00:00Z\""), "{out}");
+}
+
+/// Pins the weekday-walk implementation of `add_business_days` (forward/backward, weekend starts,
+/// multi-week, the 100000 cap and a zoned DST crossing that keeps wall-clock time).
+#[test]
+fn add_business_days_pinned() {
+    let out = run_script(
+        "function handler() { \
+           const p = (s) => $std.datetime.parse(s); \
+           return json({ \
+             fwd10: p('2026-07-10T00:00:00Z').add_business_days(10).iso(), \
+             monBack: p('2026-07-13T00:00:00Z').add_business_days(-1).iso(), \
+             satFwd: p('2026-07-11T00:00:00Z').add_business_days(1).iso(), \
+             satBack: p('2026-07-11T00:00:00Z').add_business_days(-1).iso(), \
+             back10: p('2026-07-10T00:00:00Z').add_business_days(-10).iso(), \
+             zero: p('2026-07-11T00:00:00Z').add_business_days(0).iso(), \
+             cap: p('2026-07-10T00:00:00Z').add_business_days(100000).iso(), \
+             capCal: p('2026-07-10T00:00:00Z').add({ days: 140000 }).iso(), \
+             dst: p('2026-03-06T02:30:00-05:00').in_zone('America/New_York') \
+                    .add_business_days(1).iso() }); }",
+    );
+    for expected in [
+        "\"fwd10\":\"2026-07-24T00:00:00Z\"",
+        "\"monBack\":\"2026-07-10T00:00:00Z\"",
+        "\"satFwd\":\"2026-07-13T00:00:00Z\"",
+        "\"satBack\":\"2026-07-10T00:00:00Z\"",
+        "\"back10\":\"2026-06-26T00:00:00Z\"",
+        "\"zero\":\"2026-07-11T00:00:00Z\"",
+        "\"cap\":\"2409-10-30T00:00:00Z\"",
+        "\"capCal\":\"2409-10-30T00:00:00Z\"",
+        "\"dst\":\"2026-03-09T02:30:00-04:00[America/New_York]\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
 }
