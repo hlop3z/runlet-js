@@ -129,12 +129,19 @@ Grammar: an optional leading `-`, then `P`, then `nY nM nW nD`, then (for a time
 `nH nM n.nS`, in that order — e.g. `P1Y2M3W4DT5H6M7.5S`. Years fold into months and weeks into
 days, so the result is exactly the object form (`P1Y` ≡ `{ months: 12 }`). `sub("-P1D")` adds a day.
 
+Also accepted, as ISO 8601 allows (these are pinned by tests):
+
+- lowercase letters: `"p1d"` ≡ `"P1D"`;
+- a comma as the decimal sign: `"PT0,5S"` ≡ `"PT0.5S"`;
+- weeks together with other units: `"P1W2D"` is 9 days;
+- a fraction on the last time unit, whichever it is: `"PT1.5H"` is 90 minutes.
+
 Rejected with an `add:` / `sub:` error (never rounded):
 
 - empty or malformed text: `"P"`, `"PT"`, `"1 month"`, `"P1M "` (surrounding spaces), friendly
   forms like `"1h 30m"`;
-- a fraction on a calendar unit (`"P1.5D"`); fractions are allowed only on the last time unit
-  (`"PT0.5S"`);
+- a fraction on a calendar unit (`"P1.5D"`) or on a time unit that is not the last one
+  (`"PT1.5H30M"`); fractions are allowed only on the last time unit (`"PT0.5S"`, `"PT1.5H"`);
 - anything finer than a millisecond (`"PT0.0001S"`);
 - a value too large to represent;
 - a time part on a `date` (`"PT1H"` throws `a date has no time units`).

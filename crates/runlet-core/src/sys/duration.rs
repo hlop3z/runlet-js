@@ -32,7 +32,7 @@ fn parse(payload: &Value) -> Result<Value, String> {
     let span: Span = SpanParser::new()
         .parse_span(text)
         .map_err(|_err| invalid(text))?;
-    if span.is_zero() && !has_designator(text) {
+    if span.is_zero() && !has_digit(text) {
         return Err(invalid(text));
     }
     if span.get_microseconds() != 0 || span.get_nanoseconds() != 0 {
@@ -59,7 +59,7 @@ fn parse(payload: &Value) -> Result<Value, String> {
 
 /// True when the text carries at least one numeric component (so `P0D` is a valid zero duration,
 /// while a bare `P`/`PT` is not — jiff may accept those as zero).
-fn has_designator(text: &str) -> bool {
+fn has_digit(text: &str) -> bool {
     text.bytes().any(|byte| byte.is_ascii_digit())
 }
 
@@ -115,6 +115,26 @@ mod tests {
                 .unwrap_err()
                 .contains("invalid ISO 8601 duration")
         );
+    }
+
+    /// Pins jiff's ISO 8601 span-parser leniency (documented in docs/10-datetime.md, Durations), so
+    /// a jiff upgrade that widens or narrows the accepted forms fails here instead of silently.
+    #[test]
+    fn pinned_parser_leniency() {
+        let triple = |months: i64, days: i64, fixed_ms: i64| {
+            Ok(json!({"months": months, "days": days, "fixed_ms": fixed_ms}))
+        };
+        assert_eq!(parse("p1d"), triple(0, 1, 0), "lowercase designators");
+        assert_eq!(parse("PT0,5S"), triple(0, 0, 500), "comma decimal sign");
+        assert_eq!(parse("P1W2D"), triple(0, 9, 0), "weeks mixed with days");
+        assert_eq!(
+            parse("PT1.5H"),
+            triple(0, 0, 5_400_000),
+            "fraction on hours"
+        );
+        for bad in ["PT1.5H30M", "1h 30m"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
