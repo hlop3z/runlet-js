@@ -136,6 +136,63 @@ fn from_parts_dst_gap_and_fold() {
     assert!(out.contains("\"fold\":\"2026-11-01T05:30:00Z\""), "{out}");
 }
 
+/// `9999-12-31` is the ubiquitous "no end date" sentinel in enterprise data (SAP, Oracle, SCD2
+/// `valid_to`): it must parse, build, bound and round-trip up to its last millisecond. Only a
+/// result past year 9999 is out of range.
+#[test]
+fn end_of_time_sentinel_is_representable() {
+    let out = run_script(
+        "function handler() { \
+               const D = $std.datetime; \
+               let past; \
+               try { D.parse('9999-12-31').add({ days: 1 }); past = 'no throw'; } \
+               catch (e) { past = 'threw'; } \
+               return json({ \
+                 dateOnly: D.parse('9999-12-31').iso(), \
+                 last: D.parse('9999-12-31T23:59:59.999Z').epoch_ms(), \
+                 built: D.from({ year: 9999, month: 12, day: 31 }).iso(), \
+                 yearEnd: D.parse('9999-06-01').end_of('year').iso(), \
+                 fromMs: D.parse(253402300799999).iso(), \
+                 nyView: D.parse('9999-12-31T23:00:00Z').in_zone('America/New_York').iso(), \
+                 min: D.parse('0001-01-01').epoch_ms(), \
+                 past: past }); }",
+    );
+    for want in [
+        "\"dateOnly\":\"9999-12-31T00:00:00Z\"",
+        "\"last\":253402300799999",
+        "\"built\":\"9999-12-31T00:00:00Z\"",
+        "\"yearEnd\":\"9999-12-31T23:59:59.999Z\"",
+        "\"fromMs\":\"9999-12-31T23:59:59.999Z\"",
+        "\"nyView\":\"9999-12-31T18:00:00-05:00\"",
+        "\"min\":-62135596800000",
+        "\"past\":\"threw\"",
+    ] {
+        assert!(out.contains(want), "missing {want}: {out}");
+    }
+}
+
+/// Zone names are case-sensitive (the name flows into outputs, and Java/Python consumers reject a
+/// mis-cased one); a mis-cased name fails with the canonical spelling as a hint. Links still work.
+#[test]
+fn zone_names_are_case_sensitive_with_hint() {
+    let out = run_script(
+        "function handler() { \
+               const at = (z) => { try { return $std.datetime.parse('2026-01-01T00:00:00Z') \
+                 .in_zone(z).iso(); } catch (e) { return e.message; } }; \
+               return json({ lower: at('asia/tokyo'), link: at('US/Eastern'), \
+                 utc: at('UTC') }); }",
+    );
+    assert!(out.contains("did you mean 'Asia/Tokyo'?"), "{out}");
+    assert!(
+        out.contains("\"link\":\"2025-12-31T19:00:00-05:00\""),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"utc\":\"2026-01-01T00:00:00+00:00\""),
+        "{out}"
+    );
+}
+
 /// A `datetime` value is immutable — every op returns a new value, never mutating the receiver.
 #[test]
 fn value_is_immutable() {
