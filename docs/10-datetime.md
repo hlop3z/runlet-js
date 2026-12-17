@@ -115,6 +115,40 @@ paris.add({ days: 1 }).iso(); // "2026-03-29T09:00:00+02:00[Europe/Paris]"  (sam
 paris.add({ hours: 24 }).iso(); // "2026-03-29T10:00:00+02:00[Europe/Paris]" (exactly 24h later)
 ```
 
+### Durations as ISO 8601 strings
+
+`add` and `sub` also take an ISO 8601 duration string, on a `datetime` and a `date`:
+
+```js
+$std.datetime.parse("2026-01-31T00:00:00Z").add("P1M").iso(); // "2026-02-28T00:00:00Z"
+$std.datetime.parse(ctx.when).sub("PT90M"); // 90 minutes earlier
+$std.datetime.date("2026-07-10").add("P1W").iso(); // "2026-07-17"
+```
+
+Grammar: an optional leading `-`, then `P`, then `nY nM nW nD`, then (for a time part) `T` and
+`nH nM n.nS`, in that order — e.g. `P1Y2M3W4DT5H6M7.5S`. Years fold into months and weeks into
+days, so the result is exactly the object form (`P1Y` ≡ `{ months: 12 }`). `sub("-P1D")` adds a day.
+
+Also accepted, as ISO 8601 allows (these are pinned by tests):
+
+- lowercase letters: `"p1d"` ≡ `"P1D"`;
+- a comma as the decimal sign: `"PT0,5S"` ≡ `"PT0.5S"`;
+- weeks together with other units: `"P1W2D"` is 9 days;
+- a fraction on the last time unit, whichever it is: `"PT1.5H"` is 90 minutes.
+
+Rejected with an `add:` / `sub:` error (never rounded):
+
+- empty or malformed text: `"P"`, `"PT"`, `"1 month"`, `"P1M "` (surrounding spaces), friendly
+  forms like `"1h 30m"`;
+- a fraction on a calendar unit (`"P1.5D"`) or on a time unit that is not the last one
+  (`"PT1.5H30M"`); fractions are allowed only on the last time unit (`"PT0.5S"`, `"PT1.5H"`);
+- anything finer than a millisecond (`"PT0.0001S"`);
+- a value too large to represent;
+- a time part on a `date` (`"PT1H"` throws `a date has no time units`).
+
+An argument that is neither an object nor a string (`add(5)`, `add(null)`, `add()`) throws
+`add: delta must be an object or ISO 8601 duration string`.
+
 ### Snap to the start or end of a period
 
 `day`, `week` (starts **Monday**), `month`, `quarter`, `year`:
@@ -142,11 +176,70 @@ fri.is_business_day(); // true
 var a = $std.datetime.parse("2026-07-10T00:00:00Z");
 var b = $std.datetime.parse("2026-07-08T00:00:00Z");
 a.diff(b); // { total_ms, total_seconds, days: 2, hours, minutes, seconds }  (signed)
-a.diff_in(b, "days"); // 2   (whole units: ms|seconds|minutes|hours|days|weeks)
+a.diff_in(b, "days"); // 2   (ms|seconds|minutes|hours|days|weeks: whole 24 h-based units; months|years: calendar)
 
 a.gt(b); // true   (also: cmp / eq / lt / lte / gte)
 a.is_between(b, a); // true   (inclusive)
 ```
+
+### Calendar differences: `diff_span`
+
+`diff_span(other, largest_unit?)` answers "how many years, months and days apart?" — the way a
+person counts on a calendar. It returns `this − other` (same sign as `diff`) as a span:
+
+```js
+var D = $std.datetime;
+var s = D.parse("2027-03-20T00:00:00Z").diff_span("2026-01-15T00:00:00Z", "years");
+// { sign: 1, years: 1, months: 2, weeks: 0, days: 5, hours: 0, minutes: 0, seconds: 0, ms: 0,
+//   iso: "P1Y2M5D" }
+D.parse("2026-01-15T00:00:00Z").diff_span("2027-03-20T00:00:00Z", "years").iso; // "-P1Y2M5D"
+D.parse("2026-07-10T13:00:00Z").diff_span("2026-07-08T00:00:00Z").iso; // "P2DT13H"
+```
+
+- `largest_unit` is `years|months|weeks|days|hours|minutes|seconds|ms` (default `days`); the
+  smallest unit is always the millisecond. Any other unit throws `diff_span: unknown unit '…'`.
+- Every field carries the sign. `iso` is the ISO 8601 duration: `"PT0S"` for zero, a leading `-`
+  when negative, milliseconds as a fraction of the seconds (`"PT1.5S"`).
+- **It round-trips on the same calendar:** adding `span.iso` to `other` **viewed in this value's
+  zone** gives back exactly `this` (property-tested): `D.parse(other).in_zone(zone).add(span.iso)`,
+  or plain `D.parse(other).add(span.iso)` when this value has no view. Only the receiver's zone
+  counts — `other`'s zone is ignored — so `a.diff_span(b)` and `b.diff_span(a)` can differ by more
+  than the sign when their views differ. Adding the span on a *different* calendar can miss: in the
+  DST example below, the New York span is `P1D`, but `D.parse("2026-03-08T00:00:00-05:00").add("P1D")`
+  (UTC calendar) is 24 hours later, one hour past `t`.
+- The rules are JavaScript Temporal's `until`: whole months first (Jan 31 → Mar 31 is 2 months),
+  then days; on a timezone **view** the calendar is that zone's, so calendar days follow the wall
+  clock and the rest is exact time.
+- `diff_in(other, "months" | "years")` is that component of `diff_span(other, unit)`.
+- On a timezone view, instants in the last few days of year 9999 may throw
+  `diff_span: … out of range`; without a view the whole range works, the `9999-12-31` sentinel included.
+
+**Age** — use dates, and `diff_in(…, "years")`:
+
+```js
+var date = $std.datetime.date;
+date("2026-07-09").diff_in("1990-07-10", "years"); // 35  (the day before the birthday)
+date("2026-07-10").diff_in("1990-07-10", "years"); // 36
+```
+
+**The Feb 29 rule:** a year counted from Feb 29 completes on **Mar 1** in a common year, not on
+Feb 28. So someone born on 2024-02-29 is 2 on 2027-02-28 (`P2Y11M30D`) and 3 on 2027-03-01, and
+turns 4 on 2028-02-29. If your business rule says Feb 28, compare dates explicitly.
+
+**`days` on a `datetime` is 24 hours; on a `date` it is calendar days.** Across a daylight-saving
+change those differ:
+
+```js
+var t = D.parse("2026-03-09T00:00:00-04:00"); // New York midnight, after the clocks sprang forward
+t.diff_in("2026-03-08T00:00:00-05:00", "days"); // 0      (only 23 hours passed)
+t.diff_span("2026-03-08T00:00:00-05:00", "days").iso; // "PT23H"  (UTC calendar)
+t.in_zone("America/New_York").diff_span("2026-03-08T00:00:00-05:00", "days").iso; // "P1D"
+date("2026-03-09").diff_in("2026-03-08", "days"); // 1  (calendar days, no zone involved)
+```
+
+A `date` has `diff_span(other, unit?)` with `years|months|weeks|days` and `diff_in(other, unit)`
+with the same units; a time unit throws `diff_span: unknown unit 'hours'`. Mixing a date and a
+`datetime` throws (`cannot compare a date with a datetime`).
 
 > 🚫 There's no "is it in the past?" helper on purpose — that would secretly read the clock.
 > Compare against `$std.datetime.now()` yourself when you mean "now".
@@ -251,9 +344,9 @@ return json({ due: d, local: d.in_zone("Asia/Tokyo") }, null);
   `day_of_year`, `iso_week`, `days_in_month`.
 - **Math:** `add({…})` / `sub({…})` (months/years clamp end-of-month; on a view, calendar units follow local time), `start_of/end_of("day|week|month|quarter|year")`,
   `add_business_days(n)`, `is_weekend/is_business_day`.
-- **Compare:** `diff(o)` / `diff_in(o, unit)`, `cmp/eq/lt/lte/gt/gte`, `is_between(lo, hi)`.
+- **Compare:** `diff(o)` / `diff_in(o, unit)` / `diff_span(o, largest?)` (calendar, ISO 8601 `iso`), `cmp/eq/lt/lte/gt/gte`, `is_between(lo, hi)`.
 - **Dates:** `$std.datetime.date(x)` → `year/month/day/weekday/…`, `add/sub({years,months,weeks,days})`,
-  `start_of/end_of("week|month|quarter|year")`, `cmp/eq/lt/…/is_between`, `iso()`, `format(p)`;
+  `start_of/end_of("week|month|quarter|year")`, `cmp/eq/lt/…/is_between`, `diff_span(o, largest?)`, `diff_in(o, "days|weeks|months|years")`, `iso()`, `format(p)`;
   convert with `to_datetime(zone?, time?)` and `datetime.to_date(zone?)`.
 - **Zones:** `in_zone("Area/City")` → a view; `epoch_ms()` never changes.
 - **Out:** `iso(zone?)` / `unix()` / `epoch_ms()` / `format(pattern, zone?)`; `json()` → `iso()` (lossless).

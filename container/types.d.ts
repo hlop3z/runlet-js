@@ -329,8 +329,33 @@ type DateTimeInput = string | number | DateTime;
 /** The period unit for {@link DateTime.start_of} / {@link DateTime.end_of}. Weeks start Monday (ISO). */
 type DateTimeUnit = "day" | "week" | "month" | "quarter" | "year";
 
-/** The whole-unit for {@link DateTime.diff_in}. */
-type DateTimeDiffUnit = "ms" | "seconds" | "minutes" | "hours" | "days" | "weeks";
+/** The unit for {@link DateTime.diff_in}: whole fixed-length units (`days` = 24 h), or the calendar
+ * `months` / `years` component of {@link DateTime.diff_span}. */
+type DateTimeDiffUnit = "ms" | "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years";
+
+/** The largest unit of a {@link Span}. A {@link PlainDate} takes only `years|months|weeks|days`. */
+type SpanUnit = "years" | "months" | "weeks" | "days" | "hours" | "minutes" | "seconds" | "ms";
+
+/**
+ * A calendar difference `this - other`, from {@link DateTime.diff_span} / {@link PlainDate.diff_span}
+ * (jiff / Temporal `until`). Every field carries the sign. Invariant, on the receiver's calendar:
+ * `other` viewed in the receiver's zone (no view for a plain value or a {@link PlainDate}), plus
+ * `span.iso`, equals `this`. `other`'s own zone is ignored.
+ */
+interface Span {
+  /** `-1`, `0` or `1`. */
+  sign: number;
+  years: number;
+  months: number;
+  weeks: number;
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  ms: number;
+  /** The ISO 8601 duration: `"P1Y2M5D"`, `"-P3D"`, `"PT1.5S"`, `"PT0S"` for zero. */
+  iso: string;
+}
 
 /** Calendar/clock parts for {@link DateTimeFactory.from}. `month` is 1–12, `day` 1–31. */
 interface DateTimeParts {
@@ -419,14 +444,16 @@ interface DateTime {
   iso_week(): IsoWeek;
   /** Number of days in this value's month (28–31). */
   days_in_month(): number;
-  /** A new instant shifted forward by `delta`: calendar units (`years`/`months` clamp end-of-month, `weeks`/`days`) on this view's local calendar keeping wall-clock time, then clock units as exact time. */
-  add(delta: DateTimeDelta): DateTime;
+  /** A new instant shifted forward by `delta` (a unit object, or an ISO 8601 duration string such as `"P1M"` / `"-PT90M"`): calendar units (`years`/`months` clamp end-of-month, `weeks`/`days`) on this view's local calendar keeping wall-clock time, then clock units as exact time. */
+  add(delta: DateTimeDelta | string): DateTime;
   /** A new instant shifted backward by `delta`. */
-  sub(delta: DateTimeDelta): DateTime;
+  sub(delta: DateTimeDelta | string): DateTime;
   /** The signed gap `this - other` broken into fields (accepts a value or epoch millis). */
   diff(other: DateTimeInput): DateTimeDiff;
-  /** The signed count of whole `unit`s in `this - other` (truncated toward zero). */
+  /** The signed count of whole `unit`s in `this - other` (truncated toward zero; `days` are 24 h). `months` / `years` are the calendar component of {@link diff_span}. */
   diff_in(other: DateTimeInput, unit: DateTimeDiffUnit): number;
+  /** The calendar difference `this - other` with `largest_unit` (default `"days"`) as its largest unit, on this view's zone calendar (UTC without a view); `other`'s own zone is ignored, so `a.diff_span(b)` and `b.diff_span(a)` can differ beyond the sign when their views differ. On the same calendar it round-trips: `datetime(other).in_zone(zone).add(span.iso)` equals this instant, where `zone` is this view's zone (plain `datetime(other).add(span.iso)` without a view). */
+  diff_span(other: DateTimeInput, largest_unit?: SpanUnit): Span;
   /** The first instant of the `unit` containing this value (in the view zone; weeks start Monday). */
   start_of(unit: DateTimeUnit): DateTime;
   /** The last instant of the `unit` containing this value (in the view zone). */
@@ -521,14 +548,18 @@ interface PlainDate {
   iso_week(): IsoWeek;
   /** Number of days in this date's month (28–31). */
   days_in_month(): number;
-  /** Adds calendar units (months/years clamp to the end of the month). A clock key throws. */
-  add(delta: PlainDateDelta): PlainDate;
+  /** Adds calendar units (months/years clamp to the end of the month), as an object or an ISO 8601 duration string like `"P1W"`. A clock key or time part throws. */
+  add(delta: PlainDateDelta | string): PlainDate;
   /** Subtracts calendar units. A clock key throws. */
-  sub(delta: PlainDateDelta): PlainDate;
+  sub(delta: PlainDateDelta | string): PlainDate;
   /** The first day of the week (Monday), month, quarter or year. */
   start_of(unit: PlainDateUnit): PlainDate;
   /** The last day of the week (Sunday), month, quarter or year. */
   end_of(unit: PlainDateUnit): PlainDate;
+  /** The calendar difference `this - other` in `years|months|weeks|days` (default `"days"`); `other.add(span.iso)` gives back this date. Throws for a {@link DateTime}. */
+  diff_span(other: PlainDate | string, largest_unit?: "years" | "months" | "weeks" | "days"): Span;
+  /** One component of {@link diff_span}`(other, unit)`: whole calendar `days` / `weeks` / `months` / `years` (an age: `today.diff_in(birthday, "years")`). */
+  diff_in(other: PlainDate | string, unit: "years" | "months" | "weeks" | "days"): number;
   /** Three-way compare with a date or date string: `-1`, `0` or `1`. Throws for a {@link DateTime}. */
   cmp(other: PlainDate | string): number;
   eq(other: PlainDate | string): boolean;

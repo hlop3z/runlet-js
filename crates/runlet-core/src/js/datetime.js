@@ -41,7 +41,12 @@
   function msOf(other, method) {
     if (isDateTime(other)) return other.ms;
     if (typeof other === "number" && Number.isInteger(other)) return other;
-    if (typeof other === "string") return parse(other).ms;
+    if (typeof other === "string") {
+      try { return parse(other).ms; } catch (e) {
+        var text = String(e.message);
+        throw new Error(text.indexOf(method + ":") === 0 ? text : method + ": " + text);
+      }
+    }
     if (other instanceof PlainDate) throw new Error("cannot compare a datetime with a date");
     throw new Error(method + ": expected a datetime, epoch ms or date string");
   }
@@ -53,6 +58,13 @@
     var keys = Object.keys(delta || {});
     for (var i = 0; i < keys.length; i++) {
       if (allowed.indexOf(keys[i]) < 0) throw new Error(method + ": unknown unit '" + keys[i] + "'");
+    }
+  }
+  // A delta is a plain object of units (or, handled earlier, a duration string); anything else
+  // (a number, boolean, null, array, or nothing) throws instead of silently shifting by zero.
+  function checkDelta(delta, method) {
+    if (delta === null || typeof delta !== "object" || Array.isArray(delta)) {
+      throw new Error(method + ": delta must be an object or ISO 8601 duration string");
     }
   }
   function checkPattern(pattern) {
@@ -77,11 +89,27 @@
     var hours = x.hours || 0, minutes = x.minutes || 0, seconds = x.seconds || 0, ms = x.ms || 0;
     return ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms;
   }
+  // An ISO 8601 duration string ("P1Y2M3W4DT5H6M7.5S", leading "-") → {months, days, fixed_ms},
+  // parsed by the Rust `duration` domain. Errors lead with the calling method's name.
+  function durationOf(text, method) {
+    var res = JSON.parse(__sys("duration", "parse", JSON.stringify({ text: text })));
+    if (res && res.error) throw new Error(method + ": " + res.error);
+    return res.v;
+  }
   function shifted(self, delta, sign, method) {
-    checkUnits(delta, DATETIME_UNITS, method);
-    var p = payloadFor(self, {
-      months: sign * monthsOf(delta), days: sign * daysOf(delta), fixed_ms: sign * fixedMs(delta),
-    });
+    var p;
+    if (typeof delta === "string") {
+      var dur = durationOf(delta, method);
+      p = payloadFor(self, {
+        months: sign * dur.months, days: sign * dur.days, fixed_ms: sign * dur.fixed_ms,
+      });
+    } else {
+      checkDelta(delta, method);
+      checkUnits(delta, DATETIME_UNITS, method);
+      p = payloadFor(self, {
+        months: sign * monthsOf(delta), days: sign * daysOf(delta), fixed_ms: sign * fixedMs(delta),
+      });
+    }
     return new DateTime(call("add", p), self.zone);
   }
   DateTime.prototype.add = function (delta) { return shifted(this, delta, 1, "add"); };
@@ -94,10 +122,31 @@
   DateTime.prototype.diff = function (other) {
     return call("diff", { a: this.ms, b: msOf(other, "diff") });
   };
+  // A calendar difference `this − other` ({sign, years … ms, iso}) from jiff `until` on the view
+  // zone's calendar (UTC without a view), so `other.add(span.iso)` gives back `this`.
+  function unitName(unit, method) {
+    if (typeof unit !== "string") throw new Error(method + ": unknown unit '" + String(unit) + "'");
+    return unit;
+  }
+  function datetimeSpan(self, other, unit, method) {
+    var p = { a: self.ms, b: msOf(other, method), largest: unitName(unit, method) };
+    if (self.zone !== undefined) p.zone = self.zone;
+    try { return call("diff_span", p); } catch (e) {
+      var text = String(e.message);
+      throw new Error(text.indexOf(method + ":") === 0 ? text : method + ": " + text);
+    }
+  }
+  DateTime.prototype.diff_span = function (other, largest_unit) {
+    return datetimeSpan(this, other, largest_unit === undefined ? "days" : largest_unit, "diff_span");
+  };
+  // Fixed-length units (days = 24 h) are whole elapsed units truncated toward zero; months and
+  // years are the calendar component of `diff_span(other, unit)`.
   DateTime.prototype.diff_in = function (other, unit) {
-    var per = UNIT_MS[unit];
-    if (per === undefined) throw new Error("unknown diff unit: " + unit);
-    var whole = (this.ms - msOf(other, "diff_in")) / per;
+    if (unit === "months" || unit === "years") return datetimeSpan(this, other, unit, "diff_in")[unit];
+    if (typeof unit !== "string" || !Object.prototype.hasOwnProperty.call(UNIT_MS, unit)) {
+      throw new Error("diff_in: unknown unit '" + String(unit) + "'");
+    }
+    var whole = (this.ms - msOf(other, "diff_in")) / UNIT_MS[unit];
     return whole < 0 ? Math.ceil(whole) : Math.floor(whole); // whole units, truncated toward zero
   };
 
@@ -244,7 +293,15 @@
 
   var DATE_CLOCK_KEYS = ["hours", "minutes", "seconds", "ms"];
   function dateShifted(self, delta, sign, method) {
-    var x = delta || {};
+    if (typeof delta === "string") {
+      var dur = durationOf(delta, method);
+      if (dur.fixed_ms !== 0) throw new Error(method + ": a date has no time units");
+      return new PlainDate(callDate(method, "add", {
+        d: self.d, months: sign * dur.months, days: sign * dur.days,
+      }));
+    }
+    checkDelta(delta, method);
+    var x = delta;
     var i;
     for (i = 0; i < DATE_CLOCK_KEYS.length; i++) {
       if (x[DATE_CLOCK_KEYS[i]] !== undefined) throw new Error(method + ": a date has no time units");
@@ -293,6 +350,24 @@
   PlainDate.prototype.gte = function (o) { return cmpDate(this, o, "gte") >= 0; };
   PlainDate.prototype.is_between = function (a, b) {
     return cmpDate(this, a, "is_between") >= 0 && cmpDate(this, b, "is_between") <= 0;
+  };
+
+  // A calendar difference `this − other` in `years|months|weeks|days` (default days) from jiff
+  // `Date::until`, so `other.add(span.iso)` gives back `this`. `diff_in` returns one component.
+  function dateSpan(self, other, unit, method) {
+    return callDate(method, "diff_span", {
+      a: self.d, b: dateOf(other, method), largest: unitName(unit, method),
+    });
+  }
+  PlainDate.prototype.diff_span = function (other, largest_unit) {
+    return dateSpan(this, other, largest_unit === undefined ? "days" : largest_unit, "diff_span");
+  };
+  var DATE_DIFF_UNITS = ["years", "months", "weeks", "days"];
+  PlainDate.prototype.diff_in = function (other, unit) {
+    if (DATE_DIFF_UNITS.indexOf(unit) < 0) {
+      throw new Error("diff_in: unknown unit '" + String(unit) + "'");
+    }
+    return dateSpan(this, other, unit, "diff_in")[unit];
   };
 
   // Midnight (or `time`, "HH:mm[:ss]") on this date in `zone` (else UTC). A DST gap moves forward;

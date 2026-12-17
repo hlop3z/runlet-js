@@ -812,3 +812,215 @@ fn sort_rejects_mixed_types() {
     );
     assert!(out.contains("\"nulls\":"), "{out}");
 }
+
+/// `add`/`sub` accept ISO 8601 duration strings on both value types.
+#[test]
+fn add_accepts_iso_durations() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           return json({ \
+             eom: D.parse('2026-01-31T00:00:00Z').add('P1M').iso(), \
+             neg: D.parse('2026-01-31T00:00:00Z').sub('-P1D').eq(D.parse('2026-01-31T00:00:00Z').add({days:1})), \
+             full: D.parse('2026-01-01T00:00:00Z').add('P1Y2M3W4DT5H6M7.5S').iso(), \
+             week: date('2026-07-10').add('P1W').iso(), \
+             dsub: date('2026-07-10').sub('P1M').iso(), \
+             zero: date('2026-07-10').add('P0D').iso(), \
+             clock: msg(() => date('2026-07-10').add('PT1H')), \
+             clockSub: msg(() => date('2026-07-10').sub('PT1H')), \
+             bad: msg(() => D.parse('2026-01-01T00:00:00Z').add('1 month')), \
+             badSub: msg(() => D.parse('2026-01-01T00:00:00Z').sub('P')), \
+             fine: msg(() => D.parse('2026-01-01T00:00:00Z').add('PT0.0001S')), \
+             dbad: msg(() => date('2026-07-10').add('P1.5D')), \
+             huge: msg(() => D.parse('2026-01-01T00:00:00Z').add('P99999999999Y')), \
+           }); }",
+    );
+    for expected in [
+        "\"eom\":\"2026-02-28T00:00:00Z\"",
+        "\"neg\":true",
+        "\"full\":\"2027-03-26T05:06:07.500Z\"",
+        "\"week\":\"2026-07-17\"",
+        "\"dsub\":\"2026-06-10\"",
+        "\"zero\":\"2026-07-10\"",
+        "\"clock\":\"add: a date has no time units\"",
+        "\"clockSub\":\"sub: a date has no time units\"",
+        "\"bad\":\"add: invalid ISO 8601 duration",
+        "\"badSub\":\"sub: invalid ISO 8601 duration",
+        "\"fine\":\"add: duration finer than milliseconds\"",
+        "\"dbad\":\"add: invalid ISO 8601 duration",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(!out.contains("\"huge\":\"no throw\""), "{out}");
+    assert!(out.contains("\"huge\":\"add: "), "{out}");
+}
+
+/// A delta that is neither a plain object nor a string throws with the method prefix.
+#[test]
+fn add_rejects_non_object_delta() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           const t = D.parse('2026-01-01T00:00:00Z'); const d = date('2026-07-10'); \
+           return json({ \
+             t5: msg(() => t.add(5)), tt: msg(() => t.add(true)), tn: msg(() => t.add(null)), \
+             t0: msg(() => t.add()), ts: msg(() => t.sub([1])), \
+             d5: msg(() => d.add(5)), dt: msg(() => d.sub(true)), dn: msg(() => d.add(null)), \
+             d0: msg(() => d.add()), \
+           }); }",
+    );
+    let add = "add: delta must be an object or ISO 8601 duration string";
+    let sub = "sub: delta must be an object or ISO 8601 duration string";
+    for key in ["t5", "tt", "tn", "t0", "d5", "dn", "d0"] {
+        assert!(
+            out.contains(&format!("\"{key}\":\"{add}\"")),
+            "{key}: {out}"
+        );
+    }
+    for key in ["ts", "dt"] {
+        assert!(
+            out.contains(&format!("\"{key}\":\"{sub}\"")),
+            "{key}: {out}"
+        );
+    }
+}
+
+/// An unparsable string operand throws with the calling method's prefix, never the raw parse error.
+#[test]
+fn datetime_operand_parse_errors_are_prefixed() {
+    let out = run_script(
+        "function handler() { \
+           const t = $std.datetime.parse('2026-01-01T00:00:00Z'); \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           return json({ lt: msg(() => t.lt('bad')), diff: msg(() => t.diff('bad')), \
+             between: msg(() => t.is_between('2025-01-01T00:00:00Z', 'bad')) }); }",
+    );
+    assert!(out.contains("\"lt\":\"lt: "), "{out}");
+    assert!(out.contains("\"diff\":\"diff: "), "{out}");
+    assert!(out.contains("\"between\":\"is_between: "), "{out}");
+}
+
+/// `diff_span` is a calendar difference (`this − other`) with an ISO 8601 `iso`; `diff_in` gains
+/// `months`/`years` from it, and a `date` gains `diff_in` in calendar units.
+#[test]
+fn diff_span_calendar() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const fwd = D.parse('2027-03-20T00:00:00Z').diff_span('2026-01-15T00:00:00Z', 'years'); \
+           const back = D.parse('2026-01-15T00:00:00Z').diff_span(D.parse('2027-03-20T00:00:00Z'), 'years'); \
+           return json({ \
+             fwd: [fwd.years, fwd.months, fwd.days, fwd.iso, fwd.sign], \
+             back: [back.years, back.months, back.days, back.iso, back.sign], \
+             dflt: D.parse('2026-07-10T13:00:00Z').diff_span('2026-07-08T00:00:00Z').iso, \
+             age35: date('2026-07-09').diff_in('1990-07-10', 'years'), \
+             age36: date('2026-07-10').diff_in('1990-07-10', 'years'), \
+             dst: D.parse('2026-03-09T00:00:00-04:00').in_zone('America/New_York') \
+               .diff_span('2026-03-08T00:00:00-05:00', 'days').iso, \
+             dstUtc: D.parse('2026-03-09T00:00:00-04:00').diff_span('2026-03-08T00:00:00-05:00', 'days').iso, \
+             months: D.parse('2026-03-31T00:00:00Z').diff_in('2026-01-31T00:00:00Z', 'months'), \
+             monthsNeg: D.parse('2026-01-31T00:00:00Z').diff_in('2026-03-31T00:00:00Z', 'months'), \
+             dspan: date('2027-03-20').diff_span('2026-01-15', 'months').iso, \
+             dweeks: date('2026-07-24').diff_in(date('2026-07-10'), 'weeks'), \
+             ddays: date('2026-03-09').diff_in('2026-03-08', 'days'), \
+             zero: date('2026-07-10').diff_span('2026-07-10').iso, \
+             fields: Object.keys(fwd).sort().join(','), \
+           }); }",
+    );
+    for expected in [
+        "\"fwd\":[1,2,5,\"P1Y2M5D\",1]",
+        "\"back\":[-1,-2,-5,\"-P1Y2M5D\",-1]",
+        "\"dflt\":\"P2DT13H\"",
+        "\"age35\":35",
+        "\"age36\":36",
+        "\"dst\":\"P1D\"",
+        "\"dstUtc\":\"PT23H\"",
+        "\"months\":2",
+        "\"monthsNeg\":-2",
+        "\"dspan\":\"P14M5D\"",
+        "\"dweeks\":2",
+        "\"ddays\":1",
+        "\"zero\":\"PT0S\"",
+        "\"fields\":\"days,hours,iso,minutes,months,ms,seconds,sign,weeks,years\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// Feb 29 anniversaries: jiff (Temporal) counts a year from Feb 29 as complete only once the
+/// calendar reaches Mar 1 in a common year — pinned so a jiff upgrade that changes it fails (R2).
+#[test]
+fn feb29_anniversary_rule() {
+    let out = run_script(
+        "function handler() { const date = $std.datetime.date; \
+           return json({ \
+             feb28: date('2027-02-28').diff_in('2024-02-29', 'years'), \
+             mar01: date('2027-03-01').diff_in('2024-02-29', 'years'), \
+             span: date('2027-02-28').diff_span('2024-02-29', 'years').iso, \
+             leap: date('2028-02-29').diff_in('2024-02-29', 'years'), \
+           }); }",
+    );
+    for expected in [
+        "\"feb28\":2",
+        "\"mar01\":3",
+        "\"span\":\"P2Y11M30D\"",
+        "\"leap\":4",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// `diff_span`/`diff_in` errors lead with the method name; mixed types are refused.
+#[test]
+fn diff_span_errors() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           const t = D.parse('2026-07-10T00:00:00Z'); const d = date('2026-07-10'); \
+           return json({ \
+             unit: msg(() => t.diff_span(t, 'fortnights')), \
+             dunit: msg(() => d.diff_span(d, 'hours')), \
+             dinunit: msg(() => d.diff_in(d, 'hours')), \
+             badStr: msg(() => t.diff_span('bad')), \
+             dbadStr: msg(() => d.diff_span('bad')), \
+             mixed: msg(() => t.diff_span(d)), \
+             dmixed: msg(() => d.diff_span(t)), \
+             dinMixed: msg(() => d.diff_in(t, 'days')), \
+             tdin: msg(() => t.diff_in(t, 'decades')), \
+           }); }",
+    );
+    for expected in [
+        "\"unit\":\"diff_span: unknown unit 'fortnights'\"",
+        "\"dunit\":\"diff_span: unknown unit 'hours'\"",
+        "\"dinunit\":\"diff_in: unknown unit 'hours'\"",
+        "\"badStr\":\"diff_span: ",
+        "\"dbadStr\":\"diff_span: ",
+        "\"mixed\":\"cannot compare a datetime with a date\"",
+        "\"dmixed\":\"cannot compare a date with a datetime\"",
+        "\"dinMixed\":\"cannot compare a date with a datetime\"",
+        "\"tdin\":\"diff_in: unknown unit 'decades'\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// The round trip holds on the receiver's calendar only: `other` must be viewed in the receiver's
+/// zone before adding `span.iso`. On another calendar (here UTC) a DST day misses by an hour.
+#[test]
+fn diff_span_round_trips_on_receiver_calendar() {
+    let out = run_script(
+        "function handler() { const D = $std.datetime; \
+           const t = D.parse('2026-03-09T00:00:00-04:00').in_zone('America/New_York'); \
+           const other = D.parse('2026-03-08T00:00:00-05:00'); \
+           const span = t.diff_span(other, 'days'); \
+           return json({ iso: span.iso, \
+             same: other.in_zone('America/New_York').add(span.iso).eq(t), \
+             utc: other.add(span.iso).eq(t) }); }",
+    );
+    assert!(out.contains("\"iso\":\"P1D\""), "{out}");
+    assert!(out.contains("\"same\":true"), "{out}");
+    assert!(out.contains("\"utc\":false"), "{out}");
+}
