@@ -39,15 +39,8 @@ fn eval_with(transport: Arc<dyn HttpTransport>, expr: &str) -> String {
     let ctx = Context::full(&rt).expect("context");
     ctx.with(|qctx| {
         qctx.eval::<(), _>("globalThis.$std = {};").expect("std");
-        let _metrics = inject_http(
-            &qctx,
-            &["api.example.com".into()],
-            10,
-            false,
-            false,
-            transport,
-        )
-        .expect("inject");
+        let _metrics =
+            inject_http(&qctx, &["api.example.com".into()], 10, false, transport).expect("inject");
         qctx.eval::<String, _>(expr).expect("eval")
     })
 }

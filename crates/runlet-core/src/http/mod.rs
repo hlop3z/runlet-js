@@ -87,21 +87,16 @@ impl HttpMetric {
 ///
 /// The op-count limit, URL parse, scheme allowlist, and `allowed_hosts` check run here for every
 /// transport, so a request to an unlisted host never reaches `transport`. The private-IP/DNS
-/// check is the real transport's job (it resolves DNS), so `allow_private` is honoured by the
-/// transport the caller built, not here.
+/// check is the real transport's job (it resolves DNS), so the private-target relax is configured
+/// on the transport the caller built (see `ReqwestTransport::new`), not here.
 ///
 /// # Errors
 ///
 /// Returns an error if registration or JS eval fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the guard inputs plus the pluggable transport; mirrors the engine's exec params"
-)]
 pub fn inject_http(
     qctx: &Ctx<'_>,
     allowed_hosts: &[String],
     max_ops: usize,
-    _allow_private: bool,
     wildcard_allowed: bool,
     transport: Arc<dyn HttpTransport>,
 ) -> Result<Collector<HttpMetric>, Box<dyn Error + Send + Sync>> {

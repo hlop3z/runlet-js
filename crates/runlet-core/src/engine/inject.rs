@@ -393,7 +393,6 @@ pub(super) fn inject_apis(
                 qctx,
                 params.allowed_hosts,
                 params.max_ops,
-                params.allow_private_targets,
                 params.wildcard_hosts_allowed,
                 Arc::new(transport),
             )
