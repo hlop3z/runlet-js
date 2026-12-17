@@ -192,7 +192,7 @@
     var e = exponentOf(m.c);
     var r = D(m.a).round(e, "half_up");
     var s = r.toString();
-    if (r.is_zero() && s.charAt(0) === "-") s = s.slice(1);
+    if (/^-0(\.0+)?$/.test(s)) s = s.slice(1); // a negative that rounds to zero is unsigned
     var parts = s.split(".");
     var frac = parts[1] || "";
     while (frac.length < e) frac += "0";

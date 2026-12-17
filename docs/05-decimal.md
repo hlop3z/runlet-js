@@ -134,15 +134,16 @@ Everything that leaves the sandbox (`.to_string()`, `.to_number()`, `.format()`,
 **rounded half-up to the currency's minor unit and padded** to exactly that many decimals: USD
 `"5.00"`, JPY `"500"`, BHD `"1.500"`. Internally the value stays exact — `.amount()` gives the full
 precision (`$("19.99").mul("1.075").amount()` is `21.48925`, while `.to_string()` is `"21.49"`), and
-comparing or de-duplicating still uses the exact amount. To show an amount without a currency code
+comparing or de-duplicating still uses the exact amount. Want a different rounding mode? Call
+`.round("half_even")` (or another mode) first; output then shows that rounded value. To show an amount without a currency code
 inside a script, use `m.to_string()` (`"21.49"`).
 
 ### Showing money to people (frontend)
 
 `.format()` is deliberately plain: `"USD 21.49"`, with no symbol, grouping or locale. Localized
 display happens in the consumer (browser or Node) from the JSON, because the sandbox (QuickJS) has
-no `Intl`. Pass the **string** `amount` (it is exact, and `Intl.NumberFormat` accepts decimal
-strings) and the `currency`:
+no `Intl`. Pass the **string** `amount` (exact decimal text, no float error, and `Intl.NumberFormat`
+accepts decimal strings) and the `currency`:
 
 ```js
 // Frontend (browser / Node), with a runlet response field
@@ -210,7 +211,8 @@ function handler(ctx) {
 
 - **Always on** — no `config` needed to use them. `$` and `$std.money` are the same thing; `Decimal`
   is separate (numbers, not money).
-- Money math stays **exact** until you `.round()` — so round when you're ready to show or store.
+- Money math stays **exact** internally; output (`.to_string()`, `json(...)`, `.format()`) is rounded half-up
+  to the currency's minor unit automatically. Call `.round(mode)` first for a different mode (e.g. `half_even`).
 - Holds about **28–29 digits** — plenty for money and counting. (Not for giant science numbers.)
 - Dividing by zero, mixing currencies, an unknown currency code, or a number too big to hold all
   **throw an error** you can catch with `try/catch`.

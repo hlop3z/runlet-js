@@ -304,6 +304,18 @@ fn money_outward_signs() {
     assert!(out.contains("\"zf\":\"USD 0.00\""), "{out}");
 }
 
+/// Ties round half-up (away from zero for negatives) at the minor unit.
+#[test]
+fn money_outward_ties_are_half_up() {
+    let out = run_script(
+        "function handler() { return json({ n: $('-0.005','USD').to_string(), \
+           j: $('500.5','JPY').to_string() }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"n\":\"-0.01\""), "{out}");
+    assert!(out.contains("\"j\":\"501\""), "{out}");
+}
+
 /// Padding follows the ISO 4217 exponent: 0, 3 and 4 places.
 #[test]
 fn money_outward_exponents() {

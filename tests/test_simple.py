@@ -227,7 +227,10 @@ def test_money(t: Runner):
     # Money — an invoice with tax, end to end through /execute.
     t.test("invoice with tax",
            h("var gross = $('100.00','USD').add_pct(8.25); return json({total: gross.to_string(), cents: gross.to_minor(), fmt: gross.format()}, null);"),
-           lambda r: r["data"]["total"] == "108.25" and r["data"]["cents"] == 10825 and r["data"]["fmt"] == "$108.25")
+           lambda r: r["data"]["total"] == "108.25" and r["data"]["cents"] == 10825 and r["data"]["fmt"] == "USD 108.25")
+    t.test("money output rounds half-up to the minor unit",
+           h("return json({price: $('19.99','USD').mul('1.075')}, null);"),
+           lambda r: r["data"]["price"] == {"amount": "21.49", "currency": "USD", "minor_units": 2149})
     t.test("money serializes self-describing",
            h("return json({price: $('19.99','USD')}, null);"),
            lambda r: r["data"]["price"] == {"amount": "19.99", "currency": "USD", "minor_units": 1999})
@@ -338,7 +341,7 @@ def test_list_interop(t: Runner):
     # A money column sums to a money value (currency preserved), not a bare Decimal, and never 0.
     t.test("sum of a money column returns money",
            h("var rows=[{price:$('0.10','USD')},{price:$('0.20','USD')}]; var s=$std.list(rows).sum('price'); return json({fmt:s.format(), cur:s.currency()}, null);"),
-           lambda r: r["data"] == {"fmt": "$0.30", "cur": "USD"})
+           lambda r: r["data"] == {"fmt": "USD 0.30", "cur": "USD"})
     # Mixing currencies in a summed column throws (no silent conversion).
     t.test("mixed-currency sum throws",
            h("try { $std.list([{p:$('1','USD')},{p:$('1','EUR')}]).sum('p'); return json(null,'no throw'); } catch(e){ return json({caught:true}, null); }"),
@@ -358,7 +361,7 @@ def test_list_interop(t: Runner):
     # min/max over a money column return money values (currency kept).
     t.test("min/max over money return money",
            h("var rows=[{t:$('5','USD')},{t:$('2','USD')}]; var mn=$std.list(rows).min('t'); var mx=$std.list(rows).max('t'); return json({mn:mn.to_string()+' '+mn.currency(), mx:mx.to_string()+' '+mx.currency()}, null);"),
-           lambda r: r["data"] == {"mn": "2 USD", "mx": "5 USD"})
+           lambda r: r["data"] == {"mn": "2.00 USD", "mx": "5.00 USD"})
     # datetime columns sort chronologically, not by string.
     t.test("sort_by datetime is chronological",
            h("var rows=[{d:$std.datetime.parse('2026-03-01T00:00:00Z')},{d:$std.datetime.parse('2026-01-15T00:00:00Z')},{d:$std.datetime.parse('2026-02-20T00:00:00Z')}]; return json($std.list(rows).sort_by('d').column('d').to_array().map(function(x){return x.month();}), null);"),
