@@ -41,7 +41,12 @@
   function msOf(other, method) {
     if (isDateTime(other)) return other.ms;
     if (typeof other === "number" && Number.isInteger(other)) return other;
-    if (typeof other === "string") return parse(other).ms;
+    if (typeof other === "string") {
+      try { return parse(other).ms; } catch (e) {
+        var text = String(e.message);
+        throw new Error(text.indexOf(method + ":") === 0 ? text : method + ": " + text);
+      }
+    }
     if (other instanceof PlainDate) throw new Error("cannot compare a datetime with a date");
     throw new Error(method + ": expected a datetime, epoch ms or date string");
   }
@@ -53,6 +58,13 @@
     var keys = Object.keys(delta || {});
     for (var i = 0; i < keys.length; i++) {
       if (allowed.indexOf(keys[i]) < 0) throw new Error(method + ": unknown unit '" + keys[i] + "'");
+    }
+  }
+  // A delta is a plain object of units (or, handled earlier, a duration string); anything else
+  // (a number, boolean, null, array, or nothing) throws instead of silently shifting by zero.
+  function checkDelta(delta, method) {
+    if (delta === null || typeof delta !== "object" || Array.isArray(delta)) {
+      throw new Error(method + ": delta must be an object or ISO 8601 duration string");
     }
   }
   function checkPattern(pattern) {
@@ -92,6 +104,7 @@
         months: sign * dur.months, days: sign * dur.days, fixed_ms: sign * dur.fixed_ms,
       });
     } else {
+      checkDelta(delta, method);
       checkUnits(delta, DATETIME_UNITS, method);
       p = payloadFor(self, {
         months: sign * monthsOf(delta), days: sign * daysOf(delta), fixed_ms: sign * fixedMs(delta),
@@ -266,7 +279,8 @@
         d: self.d, months: sign * dur.months, days: sign * dur.days,
       }));
     }
-    var x = delta || {};
+    checkDelta(delta, method);
+    var x = delta;
     var i;
     for (i = 0; i < DATE_CLOCK_KEYS.length; i++) {
       if (x[DATE_CLOCK_KEYS[i]] !== undefined) throw new Error(method + ": a date has no time units");

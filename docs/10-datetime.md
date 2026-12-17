@@ -139,6 +139,9 @@ Rejected with an `add:` / `sub:` error (never rounded):
 - a value too large to represent;
 - a time part on a `date` (`"PT1H"` throws `a date has no time units`).
 
+An argument that is neither an object nor a string (`add(5)`, `add(null)`, `add()`) throws
+`add: delta must be an object or ISO 8601 duration string`.
+
 ### Snap to the start or end of a period
 
 `day`, `week` (starts **Monday**), `month`, `quarter`, `year`:

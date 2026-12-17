@@ -855,3 +855,49 @@ fn add_accepts_iso_durations() {
     assert!(!out.contains("\"huge\":\"no throw\""), "{out}");
     assert!(out.contains("\"huge\":\"add: "), "{out}");
 }
+
+/// A delta that is neither a plain object nor a string throws with the method prefix.
+#[test]
+fn add_rejects_non_object_delta() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           const t = D.parse('2026-01-01T00:00:00Z'); const d = date('2026-07-10'); \
+           return json({ \
+             t5: msg(() => t.add(5)), tt: msg(() => t.add(true)), tn: msg(() => t.add(null)), \
+             t0: msg(() => t.add()), ts: msg(() => t.sub([1])), \
+             d5: msg(() => d.add(5)), dt: msg(() => d.sub(true)), dn: msg(() => d.add(null)), \
+             d0: msg(() => d.add()), \
+           }); }",
+    );
+    let add = "add: delta must be an object or ISO 8601 duration string";
+    let sub = "sub: delta must be an object or ISO 8601 duration string";
+    for key in ["t5", "tt", "tn", "t0", "d5", "dn", "d0"] {
+        assert!(
+            out.contains(&format!("\"{key}\":\"{add}\"")),
+            "{key}: {out}"
+        );
+    }
+    for key in ["ts", "dt"] {
+        assert!(
+            out.contains(&format!("\"{key}\":\"{sub}\"")),
+            "{key}: {out}"
+        );
+    }
+}
+
+/// An unparsable string operand throws with the calling method's prefix, never the raw parse error.
+#[test]
+fn datetime_operand_parse_errors_are_prefixed() {
+    let out = run_script(
+        "function handler() { \
+           const t = $std.datetime.parse('2026-01-01T00:00:00Z'); \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           return json({ lt: msg(() => t.lt('bad')), diff: msg(() => t.diff('bad')), \
+             between: msg(() => t.is_between('2025-01-01T00:00:00Z', 'bad')) }); }",
+    );
+    assert!(out.contains("\"lt\":\"lt: "), "{out}");
+    assert!(out.contains("\"diff\":\"diff: "), "{out}");
+    assert!(out.contains("\"between\":\"is_between: "), "{out}");
+}
