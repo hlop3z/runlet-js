@@ -74,18 +74,32 @@ fn split_digits(text: &str) -> Option<(&str, &str, &str)> {
     (digits(groups.0) && digits(groups.1) && digits(groups.2)).then_some(groups)
 }
 
+/// Whether the text after a date starts a time (`T`/`t`, or a space then a digit) or is an
+/// offset-only suffix (`Z`, `+02:00`, `-0500`). Anything else is a plain malformed date.
+fn looks_like_time_or_offset(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some('T' | 't') => true,
+        Some(' ') => chars.next().is_some_and(|next| next.is_ascii_digit()),
+        Some('Z' | 'z') => chars.next().is_none(),
+        Some('+' | '-') => {
+            let tail = chars.as_str();
+            tail.starts_with(|ch: char| ch.is_ascii_digit())
+                && tail.chars().all(|ch| ch.is_ascii_digit() || ch == ':')
+        }
+        _ => false,
+    }
+}
+
 /// Parses a `YYYY-MM-DD` / `YYYYMMDD` string; jiff validates the calendar.
 fn parse_text(input: &str) -> Result<Date, String> {
-    let text = input.trim();
+    let text = input;
     let invalid = || format!("date: cannot parse '{input}' (expected YYYY-MM-DD)");
     let Some((year_txt, month_txt, day_txt)) = split_digits(text) else {
         // A valid date followed by a time or offset is a date-time, not a malformed date.
         let has_time = [10, 8].into_iter().any(|width| {
             text.get(..width).and_then(split_digits).is_some()
-                && text
-                    .get(width..)
-                    .and_then(|rest| rest.chars().next())
-                    .is_some_and(|sep| matches!(sep, 'T' | 't' | ' '))
+                && text.get(width..).is_some_and(looks_like_time_or_offset)
         });
         return Err(if has_time {
             GOT_DATE_TIME.to_owned()
@@ -186,7 +200,12 @@ fn date_format(payload: &Value) -> Result<Value, String> {
 
 /// `of_instant {ms, zone?}` → the local calendar date of the instant.
 fn date_of_instant(payload: &Value) -> Result<Value, String> {
-    let (local, _offset) = local_at(field_i64(payload, "ms")?, &resolve_zone(payload)?)?;
+    let tz = match payload.get("zone") {
+        None | Some(Value::Null) => resolve_zone(payload)?,
+        Some(Value::String(name)) => parse_zone(name)?,
+        Some(_) => return Err("date: zone must be a string".to_owned()),
+    };
+    let (local, _offset) = local_at(field_i64(payload, "ms")?, &tz)?;
     Ok(canonical(local.date()))
 }
 
@@ -294,6 +313,35 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn parse_offset_only_suffix_is_date_time() {
+        for text in ["2026-07-10Z", "2026-07-10+02:00", "2026-07-10-05:00"] {
+            assert_eq!(
+                call("parse", &json!({ "input": text })),
+                Err(super::GOT_DATE_TIME.to_owned()),
+                "{text}"
+            );
+        }
+        let junk = call("parse", &json!({"input": "2026-07-10 foo"})).unwrap_err();
+        assert!(junk.starts_with("date: cannot parse"), "{junk}");
+    }
+
+    #[test]
+    fn parse_rejects_surrounding_whitespace() {
+        for text in [" 2026-07-10", "2026-07-10 ", "\t2026-07-10"] {
+            let err = call("parse", &json!({ "input": text })).unwrap_err();
+            assert!(err.starts_with("date: cannot parse"), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn of_instant_rejects_non_string_zone() {
+        assert_eq!(
+            call("of_instant", &json!({"ms": 0, "zone": 5})),
+            Err("date: zone must be a string".to_owned())
+        );
     }
 
     #[test]

@@ -609,7 +609,7 @@ fn datetime_diff(payload: &Value) -> Result<Value, String> {
 }
 
 /// Epoch millis → the UTC civil datetime, erroring outside the civil range.
-pub(super) fn utc_civil(ms: i64) -> Result<DateTime, String> {
+fn utc_civil(ms: i64) -> Result<DateTime, String> {
     EPOCH
         .checked_add(SignedDuration::from_millis(ms))
         .map_err(|_err| OUT_OF_RANGE.to_owned())
@@ -628,7 +628,7 @@ fn supported(civil: DateTime) -> Result<DateTime, String> {
 /// A UTC civil datetime → epoch millis, flooring any sub-millisecond part (toward the past, so
 /// pre-1970 instants round the same way as post-1970 ones) **before** the range check, so the last
 /// millisecond of 9999 with extra fraction digits is still in range.
-pub(super) fn civil_ms(utc: DateTime) -> Result<i64, String> {
+fn civil_ms(utc: DateTime) -> Result<i64, String> {
     let ms = EPOCH
         .duration_until(utc)
         .as_nanos()
