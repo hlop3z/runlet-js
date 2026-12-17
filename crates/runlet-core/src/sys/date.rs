@@ -116,8 +116,15 @@ pub(super) fn parse_text(input: &str) -> Result<Date, String> {
     Date::new(year, month, day).map_err(|_err| invalid())
 }
 
-/// Builds a date from a `{year, month, day}` object.
+/// Builds a date from a `{year, month, day}` object. Any other key (`hour`, a typo like `days`)
+/// throws instead of being dropped silently.
 fn parse_object(parts: &serde_json::Map<String, Value>) -> Result<Date, String> {
+    if let Some(key) = parts
+        .keys()
+        .find(|key| !matches!(key.as_str(), "year" | "month" | "day"))
+    {
+        return Err(format!("date: unknown field '{key}'"));
+    }
     let invalid = || "date: year, month and day must be integers forming a valid date".to_owned();
     let int = |key: &str| parts.get(key).and_then(Value::as_i64).ok_or_else(invalid);
     let year = i16::try_from(int("year")?).map_err(|_err| invalid())?;
@@ -316,6 +323,20 @@ mod tests {
         );
         let obj = json!({"input": {"year": 2026, "month": 7, "day": 10}});
         assert_eq!(ok_str("parse", &obj), "2026-07-10");
+    }
+
+    #[test]
+    fn parse_object_rejects_unknown_fields() {
+        let extra = json!({"input": {"year": 2026, "month": 7, "day": 10, "hour": 13}});
+        assert_eq!(
+            call("parse", &extra),
+            Err("date: unknown field 'hour'".to_owned())
+        );
+        let typo = json!({"input": {"year": 2026, "month": 7, "days": 10}});
+        assert_eq!(
+            call("parse", &typo),
+            Err("date: unknown field 'days'".to_owned())
+        );
     }
 
     #[test]

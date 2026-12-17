@@ -741,7 +741,8 @@ fn plain_date_rejections() {
              bad: msg(() => D.date(5)), \
              zone: msg(() => D.date('2026-07-10').to_datetime('Nope/Zone')), \
              ws: msg(() => D.date(' 2026-07-10')), \
-             frac: msg(() => D.date('2026-07-10').add({days:1.5})) }); }",
+             frac: msg(() => D.date('2026-07-10').add({days:1.5})), \
+             extra: msg(() => D.date({year:2026, month:7, day:10, hour:13})) }); }",
     );
     for expected in [
         "\"dt\":\"date: expected a calendar date",
@@ -757,6 +758,7 @@ fn plain_date_rejections() {
         "\"zone\":\"to_datetime: ",
         "\"ws\":\"date: cannot parse",
         "\"frac\":\"add: ",
+        "\"extra\":\"date: unknown field 'hour'\"",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
     }

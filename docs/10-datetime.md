@@ -334,6 +334,8 @@ json({ due: d }, null); // { "due": "2026-07-10" }
   `day_of_year`, `iso_week`, `days_in_month`) and `add`/`sub` with `years|months|weeks|days`.
   A time unit (`hours`, `minutes`, `seconds`, `ms`) throws: `add: a date has no time units`.
   Any other key (a typo like `day`) throws on both types: `add: unknown unit 'day'`.
+- `date({ year: 2026, month: 7, day: 10, hour: 13 })` throws `date: unknown field 'hour'`: an
+  object takes `year`, `month` and `day` only.
 - `date("2026-07-10T00:00:00Z")` throws. A string with a time or offset is not a date, and
   nothing is ever cut off silently. Leading/trailing spaces throw too.
 - `format` takes `YYYY YY MM DD`; `HH`, `mm`, `ss`, `SSS` throw.

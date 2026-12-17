@@ -545,7 +545,8 @@ interface BusinessCalendar {
 }
 
 /** A value accepted where a {@link PlainDate} is expected: a `YYYY-MM-DD` / `YYYYMMDD` string,
- * `{ year, month, day }`, or a {@link PlainDate}. A string with a time or offset throws. */
+ * `{ year, month, day }`, or a {@link PlainDate}. A string with a time or offset throws, and so does
+ * any other object key (`date: unknown field 'hour'`). */
 type PlainDateInput = string | { year: number; month: number; day: number } | PlainDate;
 
 /** The period unit for {@link PlainDate.start_of} / {@link PlainDate.end_of}. Weeks start Monday (ISO). */
