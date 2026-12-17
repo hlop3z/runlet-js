@@ -10,6 +10,7 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
+use runlet_core::currency::{CurrencyConfig, CurrencyTable};
 use serde_json::{Map, Value};
 
 use super::{Config, is_truthy};
@@ -135,7 +136,33 @@ impl Config {
         };
         config.apply_env_overrides();
         config.engine.resolve_limits()?;
+        config.resolve_currencies()?;
         Ok(config)
+    }
+
+    /// Resolves the operator `currencies` policy into [`Config::currency_table`] and checks that
+    /// `default_currency` (uppercased, as construction does) is in the effective set — the
+    /// built-in table when `currencies` is absent.
+    fn resolve_currencies(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        self.currency_table = self
+            .currencies
+            .as_ref()
+            .map(CurrencyConfig::resolve)
+            .transpose()?;
+        if let Some(code) = self.default_currency.as_deref() {
+            let upper = code.to_uppercase();
+            let known = self.currency_table.as_ref().map_or_else(
+                || CurrencyTable::builtin().contains(&upper),
+                |table| table.contains(&upper),
+            );
+            if !known {
+                return Err(format!(
+                    "default_currency `{upper}` is not in the configured currencies"
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 
     /// Applies environment-variable overrides for the `/execute` auth gate on top of the

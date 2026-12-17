@@ -46,6 +46,7 @@ fn run_logs(script: &str, profile: Profile, caps: &LogCaps) -> ExecResult {
         registry: None,
         enabled_io: &[],
         default_currency: None,
+        currency_table: None,
         max_ops: 64,
         max_emit_kind_len: 64,
         log_level: caps.floor,

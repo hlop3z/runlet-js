@@ -62,6 +62,7 @@ fn build_host() -> Result<LogicHost, Box<dyn Error + Send + Sync>> {
         limits: config,
         // Deterministic scripts perform no egress, so this never comes into play; keep it strict.
         allow_private_targets: false,
+        currencies: None,
     };
 
     // No `.capability(...)` calls: a deterministic desktop embed injects no I/O capabilities at all.

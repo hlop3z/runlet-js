@@ -9,6 +9,7 @@
 use std::error::Error as StdError;
 use std::sync::Arc;
 
+use rquickjs::object::Property;
 use rquickjs::{Context, Ctx, Function, Module, Runtime, Value as JsValue, WriteOptions};
 
 use super::classify::eval_surface_bytecode;
@@ -217,6 +218,29 @@ pub(super) fn inject_bridge(
     Ok(())
 }
 
+/// Defines `globalThis.__currency_table` as a frozen object (the operator's table) or `null`
+/// (defaults), non-writable and non-configurable, before any user code runs. The table is parsed
+/// natively (no JS-level `JSON.parse`), and a script can neither replace it nor create it when
+/// unconfigured, so top-level handler code cannot subvert `money.js`'s later lazy build.
+fn inject_currency_table(
+    qctx: &Ctx<'_>,
+    table: Option<&str>,
+) -> Result<(), Box<dyn StdError + Send + Sync>> {
+    let value = match table {
+        Some(json) => {
+            let parsed = qctx.json_parse(json)?;
+            let object: rquickjs::Object<'_> = qctx.globals().get("Object")?;
+            let freeze: Function<'_> = object.get("freeze")?;
+            let _frozen: JsValue<'_> = freeze.call((parsed.clone(),))?;
+            parsed
+        }
+        None => JsValue::new_null(qctx.clone()),
+    };
+    qctx.globals()
+        .prop("__currency_table", Property::from(value))?;
+    Ok(())
+}
+
 /// Registers the eager native FFI bridges and installs the lazy `$std` value-util accessors (D1/D2).
 ///
 /// The bridges (`__decimal`/`__sys`/`__template`) plus the per-request `__default_currency` scalar
@@ -234,6 +258,7 @@ pub(super) fn inject_lazy_std(
     decimal::register_native(qctx)?;
     qctx.globals()
         .set("__default_currency", params.default_currency.unwrap_or(""))?;
+    inject_currency_table(qctx, params.currency_table)?;
     sys::register_native(qctx, params.sys_config)?;
     template::register_native(qctx)?;
 

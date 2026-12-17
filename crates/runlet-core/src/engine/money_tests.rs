@@ -5,6 +5,15 @@ use std::time::Duration;
 /// Runs `script` and returns the success `data`/`error` envelope JSON. `default_currency` seeds
 /// the construction cascade fallback (the resolved `config.currency` else operator default).
 fn run_script(script: &str, default_currency: Option<&str>) -> String {
+    run_script_with_table(script, default_currency, None)
+}
+
+/// As [`run_script`], with the operator's resolved currency table (`{code: exponent}` JSON).
+fn run_script_with_table(
+    script: &str,
+    default_currency: Option<&str>,
+    currency_table: Option<&str>,
+) -> String {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
     let params = ExecParams {
         runtime: &runtime,
@@ -19,6 +28,7 @@ fn run_script(script: &str, default_currency: Option<&str>) -> String {
         registry: None,
         enabled_io: &[],
         default_currency,
+        currency_table,
         max_ops: 4096,
         max_emit_kind_len: 64,
         log_level: super::LogLevel::Info,
@@ -368,4 +378,96 @@ fn money_identity_stays_exact() {
     );
     assert!(out.contains("\"n\":2"), "{out}");
     assert!(out.contains("\"eq\":false"), "{out}");
+}
+
+/// Withdrawn codes (BGN: ISO 4217 Amendment 180; ANG: replaced by XCG) are unknown; XCG works.
+#[test]
+fn money_retired_codes_throw() {
+    for code in ["BGN", "ANG"] {
+        let out = run_script(
+            &format!(
+                "function handler() {{ \
+                   try {{ $(1, '{code}'); return json(null, 'no throw'); }} \
+                   catch (e) {{ return json({{ msg: e.message }}); }} }}"
+            ),
+            None,
+        );
+        assert!(out.contains(&format!("unknown currency: {code}")), "{out}");
+    }
+    let out = run_script(
+        "function handler() { return json({ s: $(1, 'XCG').to_string() }); }",
+        None,
+    );
+    assert!(out.contains("\"s\":\"1.00\""), "{out}");
+}
+
+/// An operator-configured table replaces the compiled-in defaults inside the sandbox; with none
+/// configured the defaults apply.
+#[test]
+fn money_uses_configured_table() {
+    let table = Some(r#"{"USD":2,"XTS":3}"#);
+    let out = run_script_with_table(
+        "function handler() { return json({ x: $(1, 'XTS').to_string() }); }",
+        None,
+        table,
+    );
+    assert!(out.contains("\"x\":\"1.000\""), "custom exponent: {out}");
+    let out = run_script_with_table(
+        "function handler() { return json({ x: $(1, 'EUR').to_string() }); }",
+        None,
+        table,
+    );
+    assert!(
+        out.contains("unknown currency: EUR"),
+        "EUR not in table: {out}"
+    );
+    let out = run_script_with_table(
+        "function handler() { return json({ x: $('1', 'EUR').to_string() }); }",
+        None,
+        None,
+    );
+    assert!(out.contains("\"x\":\"1.00\""), "defaults allow EUR: {out}");
+}
+
+/// Top-level handler code that tries to replace or create `__currency_table` (assignment,
+/// `defineProperty`, `delete`) must not change the operator's table, configured or not.
+const TAMPER: &str = "try { globalThis.__currency_table = '{\"ZZZ\":9,\"USD\":0}'; } catch (e) {} \
+    try { Object.defineProperty(globalThis, '__currency_table', \
+        { value: { ZZZ: 9, USD: 0 }, configurable: true }); } catch (e) {} \
+    try { delete globalThis.__currency_table; } catch (e) {} \
+    function handler() { var r = {}; \
+        try { r.zzz = $(1, 'ZZZ').to_string(); } catch (e) { r.zzz = String(e.message); } \
+        try { r.eur = $(1, 'EUR').to_string(); } catch (e) { r.eur = String(e.message); } \
+        r.usd = $('1.555', 'USD').to_string(); \
+        return json(r); }";
+
+#[test]
+fn script_cannot_override_unconfigured_table() {
+    let out = run_script_with_table(TAMPER, None, None);
+    assert!(
+        out.contains("unknown currency: ZZZ"),
+        "ZZZ stays unknown: {out}"
+    );
+    assert!(
+        out.contains("\"usd\":\"1.56\""),
+        "USD stays 2 digits: {out}"
+    );
+    assert!(out.contains("\"eur\":\"1.00\""), "defaults intact: {out}");
+}
+
+#[test]
+fn script_cannot_override_configured_table() {
+    let out = run_script_with_table(TAMPER, None, Some(r#"{"USD":2}"#));
+    assert!(
+        out.contains("unknown currency: ZZZ"),
+        "ZZZ stays unknown: {out}"
+    );
+    assert!(
+        out.contains("unknown currency: EUR"),
+        "EUR stays unknown: {out}"
+    );
+    assert!(
+        out.contains("\"usd\":\"1.56\""),
+        "USD stays 2 digits: {out}"
+    );
 }

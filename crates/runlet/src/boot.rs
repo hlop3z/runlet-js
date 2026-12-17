@@ -60,6 +60,7 @@ pub(crate) fn boot(config_path: &Path) -> Result<Booted, Box<dyn Error + Send + 
         HostSettings {
             limits: engine_cfg,
             allow_private_targets: config.debug,
+            currencies: config.currency_table.clone(),
         },
     )
     .build()

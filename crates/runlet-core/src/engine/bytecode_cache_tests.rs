@@ -21,6 +21,7 @@ fn params<'a>(runtime: &'a Runtime, cache: &'a BytecodeCache) -> ExecParams<'a> 
         registry: None,
         enabled_io: &[],
         default_currency: None,
+        currency_table: None,
         max_ops: 64,
         max_emit_kind_len: 64,
         log_level: super::LogLevel::Info,

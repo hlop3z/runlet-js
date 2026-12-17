@@ -156,6 +156,13 @@ fmt(total, "de-DE"); // "21,49 $"
 fmt(total, "en-CA"); // "US$21.49"
 ```
 
+### Which currencies exist
+
+The currency list (ISO 4217 codes and minor units) is operator-owned data: the built-in defaults
+plus the `currencies` block in `config.json` (`add`, and one of `allow` or `disable`; setting both
+is a startup error). Runlet ships no locale or symbol data, so a `$` never has to guess which of
+the dollars it means: pass the `amount` and `currency` to `Intl.NumberFormat` as above.
+
 ## Compare two amounts
 
 Same currency on both sides (or it throws):

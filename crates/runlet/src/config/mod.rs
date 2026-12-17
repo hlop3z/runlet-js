@@ -11,6 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use runlet_core::config::EngineConfig;
+use runlet_core::currency::{CurrencyConfig, CurrencyTable};
 use serde::Deserialize;
 
 /// Boot-time safety gates and the file/env load path — see [`Config::check_exposure`] and
@@ -101,6 +102,15 @@ pub(crate) struct Config {
     /// per-request currency then throws a plain-language error asking for one.
     #[serde(default)]
     pub(crate) default_currency: Option<String>,
+    /// Operator currency policy layered over the built-in ISO 4217 table: `add` (extra codes with
+    /// their minor-unit exponent) plus at most one of `allow` / `disable`. Validated at startup by
+    /// [`Config::load`]; omit to use the built-in defaults.
+    #[serde(default)]
+    pub(crate) currencies: Option<CurrencyConfig>,
+    /// The resolved form of [`Self::currencies`], filled by [`Config::load`] and handed to the
+    /// engine by `boot`. `None` means the built-in defaults.
+    #[serde(skip)]
+    pub(crate) currency_table: Option<CurrencyTable>,
     /// Directory of `runlet test` case files (`*.json`); a file's key is its relative path
     /// without the extension. Default `tests`.
     #[serde(default = "default_tests_dir")]
@@ -137,6 +147,8 @@ impl Default for Config {
             timeout_retryable: default_timeout_retryable(),
             retry_after_seconds: default_retry_after_seconds(),
             default_currency: None,
+            currencies: None,
+            currency_table: None,
             tests_dir: default_tests_dir(),
         }
     }

@@ -212,3 +212,84 @@ fn clean_config_still_loads() {
     let parsed = serde_json::from_value::<Config>(serde_json::Value::Object(map));
     assert!(parsed.is_ok_and(|cfg| cfg.assert_network_isolation));
 }
+
+/// Writes `json` to a unique temp `config.json` and loads it through [`Config::load`], returning
+/// the load result's error text on failure.
+fn load_json(name: &str, json: &str) -> Result<Config, String> {
+    let dir = std::env::temp_dir().join(format!("runlet-cfg-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("config.json");
+    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    let result = Config::load(&path).map_err(|e| e.to_string());
+    drop(std::fs::remove_dir_all(&dir));
+    result
+}
+
+/// No `currencies` key leaves the table unresolved so the engine uses the built-in defaults.
+#[test]
+fn currencies_absent_means_builtin() {
+    let cfg = load_json("absent", "{}").expect("empty config loads");
+    assert!(cfg.currency_table.is_none());
+}
+
+/// A `disable` list resolves into a table that no longer carries the disabled code.
+#[test]
+fn currencies_disable_loads() {
+    let cfg = load_json("disable", r#"{"currencies":{"disable":["USD"]}}"#).expect("loads");
+    let table = cfg.currency_table.expect("table resolved");
+    assert!(!table.contains("USD"));
+    assert!(table.contains("EUR"));
+}
+
+/// `allow` and `disable` are mutually exclusive.
+#[test]
+fn currencies_allow_and_disable_refuse() {
+    let err = load_json(
+        "both",
+        r#"{"currencies":{"allow":["USD"],"disable":["EUR"]}}"#,
+    )
+    .expect_err("must refuse");
+    assert!(err.contains("not both"), "got: {err}");
+}
+
+/// Added codes must be uppercase ISO-shaped.
+#[test]
+fn currencies_rejects_lowercase_code() {
+    let err = load_json("lower", r#"{"currencies":{"add":{"usd":2}}}"#).expect_err("must refuse");
+    assert!(err.contains("invalid currency code"), "got: {err}");
+}
+
+/// `default_currency` must be in the effective set.
+#[test]
+fn default_currency_must_be_in_set() {
+    let err = load_json(
+        "dc-missing",
+        r#"{"default_currency":"EUR","currencies":{"allow":["USD"]}}"#,
+    )
+    .expect_err("must refuse");
+    assert!(
+        err.contains("default_currency `EUR` is not in the configured currencies"),
+        "got: {err}"
+    );
+}
+
+/// The membership check uppercases `default_currency`, matching construction.
+#[test]
+fn default_currency_is_uppercased_for_check() {
+    let cfg = load_json(
+        "dc-lower",
+        r#"{"default_currency":"usd","currencies":{"allow":["USD"]}}"#,
+    );
+    assert!(cfg.is_ok(), "got: {:?}", cfg.err());
+}
+
+/// With no `currencies` key, `default_currency` is checked against the built-in table.
+#[test]
+fn default_currency_checked_against_builtin() {
+    assert!(load_json("dc-ok", r#"{"default_currency":"USD"}"#).is_ok());
+    let err = load_json("dc-bad", r#"{"default_currency":"ZZZ"}"#).expect_err("must refuse");
+    assert!(
+        err.contains("not in the configured currencies"),
+        "got: {err}"
+    );
+}

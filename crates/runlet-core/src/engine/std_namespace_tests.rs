@@ -18,6 +18,7 @@ fn run_profiled(script: &str, profile: Profile) -> String {
         registry: None,
         enabled_io: &[],
         default_currency: Some("USD"),
+        currency_table: None,
         max_ops: 4096,
         max_emit_kind_len: 64,
         log_level: super::LogLevel::Info,

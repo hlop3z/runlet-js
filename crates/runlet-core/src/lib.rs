@@ -20,6 +20,8 @@ pub mod capability;
 pub mod check;
 pub mod collections;
 pub mod config;
+/// ISO 4217 currency table (code to minor-unit exponent), single-sourced with `money.js`.
+pub mod currency;
 pub mod datetime;
 pub mod decimal;
 pub mod egress;

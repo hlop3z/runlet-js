@@ -269,6 +269,29 @@ Localized display (`$108.25`, `108,25 $`) is your frontend's job: the sandbox ha
 the JSON `amount` string and `currency` to `Intl.NumberFormat` — see
 [docs/05-decimal.md](docs/05-decimal.md#showing-money-to-people-frontend).
 
+#### Currencies (operator policy)
+
+runlet ships the ISO 4217 currency list (codes and minor-unit exponents) and no locale or symbol
+data. Because the list changes (currencies are retired and added), the operator controls it in
+`config.json`, with no rebuild:
+
+```json
+"currencies": { "add": { "XTS": 2 } }
+```
+
+- `add`: map of uppercase 3-letter code to its minor-unit exponent (0-4); also overrides a
+  built-in code's exponent.
+- `disable`: remove codes from the set (an unknown code is an error).
+- `allow`: keep only these codes (an unknown code, or an `add` code missing from `allow`, is an
+  error).
+- A code named in both `add` and `disable` is a startup error.
+- `allow` and `disable` are mutually exclusive: setting both is a startup error. `disable` is
+  usually the easier choice; `allow` suits a strict allowlist.
+
+Invalid policy, or a `default_currency` outside the effective set, stops the box at startup. A
+per-request `config.currency` outside the set fails when money is constructed. For display, format
+the JSON `amount` and `currency` on the frontend with `Intl.NumberFormat`.
+
 **`Decimal`** is for non-money numbers (quantities, rates, ratios): `add sub mul div neg abs`,
 `round(places, mode)`, `round_to(step, mode)`, `pct(p)`, `clamp(lo, hi)`, `min max`, the same
 compares, `to_string()` / `to_number()`. `$std.decimal("0.1").add("0.2")` is exactly `0.3`.
@@ -597,6 +620,8 @@ Optional `config.json` in the working directory. All fields have defaults:
 | `access_token`                 | _(unset)_     | Shared-secret bearer token gating `/execute` (constant-time compared); `/health` and `/metrics` stay open. Required on a non-loopback bind unless `allow_unauthenticated` is set.                                                                                                                                               |
 | `assert_network_isolation`     | `false`       | Operator assertion that the bind is reachable only through the gateway. Required to run an SSRF relaxation (`debug`, `engine.allow_wildcard_hosts`) on a non-loopback bind. |
 | `allow_unauthenticated`        | `false`       | Explicit opt-out: allow a non-loopback bind with no `access_token` (auth terminated upstream). Without it, an exposed tokenless bind **refuses to start** (fail-closed).                                                                                                                                                        |
+| `default_currency`             | _(unset)_     | Last level of the currency cascade (explicit arg → per-request `config.currency` → this). An ISO 4217 code; must be in the effective currency set or boot fails. |
+| `currencies`                   | _(unset)_     | Operator currency policy over the built-in ISO 4217 table (see [Currencies](#currencies-operator-policy)). Keys: `add`, `allow`, `disable`. Read at startup: change it by restarting, not rebuilding. |
 | `timeout_retryable`            | `true`        | Whether a wall-clock `TIMEOUT` is classified retryable (`true ⇒ 503` retry, `false ⇒ 422` park). The box can't tell a slow dependency from a slow algorithm — flip it `false` for compute-heavy deterministic workloads. Governs **only** `TIMEOUT`; `MEMORY_LIMIT`/op-cap stay non-retryable (`422`) regardless.                |
 | `retry_after_seconds`          | `1`           | Seconds advertised in the `Retry-After` header on a retryable `503`/`500` (capacity, dependency outage, retryable timeout). The status says "retry", this bounds the backoff.                                                                                                                                                   |
 
