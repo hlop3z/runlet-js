@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::datetime::{
     Gap, boundary_date, from_local, local_at, parse_zone, quarter_of, render_pattern, resolve_zone,
+    span_json, span_largest,
 };
 use super::{field_i64, field_str};
 
@@ -33,6 +34,7 @@ pub(super) fn date_dispatch(op: &str, payload: &Value) -> Result<Value, String> 
         "format" => date_format(payload),
         "of_instant" => date_of_instant(payload),
         "to_instant" => date_to_instant(payload),
+        "diff_span" => date_diff_span(payload),
         other => Err(format!("unknown date op: '{other}'")),
     }
 }
@@ -255,6 +257,21 @@ fn date_to_instant(payload: &Value) -> Result<Value, String> {
         date.to_datetime(time),
         Gap::MoveForward,
     )?))
+}
+
+/// Calendar units a date difference may use: `years`, `months`, `weeks`, `days`.
+const DATE_SPAN_UNITS: usize = 4;
+
+/// `diff_span {a, b, largest}` → the calendar span `a − b` from jiff `Date::until`, with `largest`
+/// one of `years|months|weeks|days`, so `add(b, span) == a`.
+fn date_diff_span(payload: &Value) -> Result<Value, String> {
+    let first = parse_text(field_str(payload, "a")?)?;
+    let second = parse_text(field_str(payload, "b")?)?;
+    let largest = span_largest(payload, DATE_SPAN_UNITS)?;
+    let span = second
+        .until((largest, first))
+        .map_err(|_err| OUT_OF_RANGE.to_owned())?;
+    span_json(&span)
 }
 
 #[cfg(test)]

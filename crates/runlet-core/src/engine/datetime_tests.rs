@@ -901,3 +901,108 @@ fn datetime_operand_parse_errors_are_prefixed() {
     assert!(out.contains("\"diff\":\"diff: "), "{out}");
     assert!(out.contains("\"between\":\"is_between: "), "{out}");
 }
+
+/// `diff_span` is a calendar difference (`this − other`) with an ISO 8601 `iso`; `diff_in` gains
+/// `months`/`years` from it, and a `date` gains `diff_in` in calendar units.
+#[test]
+fn diff_span_calendar() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const fwd = D.parse('2027-03-20T00:00:00Z').diff_span('2026-01-15T00:00:00Z', 'years'); \
+           const back = D.parse('2026-01-15T00:00:00Z').diff_span(D.parse('2027-03-20T00:00:00Z'), 'years'); \
+           return json({ \
+             fwd: [fwd.years, fwd.months, fwd.days, fwd.iso, fwd.sign], \
+             back: [back.years, back.months, back.days, back.iso, back.sign], \
+             dflt: D.parse('2026-07-10T13:00:00Z').diff_span('2026-07-08T00:00:00Z').iso, \
+             age35: date('2026-07-09').diff_in('1990-07-10', 'years'), \
+             age36: date('2026-07-10').diff_in('1990-07-10', 'years'), \
+             dst: D.parse('2026-03-09T00:00:00-04:00').in_zone('America/New_York') \
+               .diff_span('2026-03-08T00:00:00-05:00', 'days').iso, \
+             dstUtc: D.parse('2026-03-09T00:00:00-04:00').diff_span('2026-03-08T00:00:00-05:00', 'days').iso, \
+             months: D.parse('2026-03-31T00:00:00Z').diff_in('2026-01-31T00:00:00Z', 'months'), \
+             monthsNeg: D.parse('2026-01-31T00:00:00Z').diff_in('2026-03-31T00:00:00Z', 'months'), \
+             dspan: date('2027-03-20').diff_span('2026-01-15', 'months').iso, \
+             dweeks: date('2026-07-24').diff_in(date('2026-07-10'), 'weeks'), \
+             ddays: date('2026-03-09').diff_in('2026-03-08', 'days'), \
+             zero: date('2026-07-10').diff_span('2026-07-10').iso, \
+             fields: Object.keys(fwd).sort().join(','), \
+           }); }",
+    );
+    for expected in [
+        "\"fwd\":[1,2,5,\"P1Y2M5D\",1]",
+        "\"back\":[-1,-2,-5,\"-P1Y2M5D\",-1]",
+        "\"dflt\":\"P2DT13H\"",
+        "\"age35\":35",
+        "\"age36\":36",
+        "\"dst\":\"P1D\"",
+        "\"dstUtc\":\"PT23H\"",
+        "\"months\":2",
+        "\"monthsNeg\":-2",
+        "\"dspan\":\"P14M5D\"",
+        "\"dweeks\":2",
+        "\"ddays\":1",
+        "\"zero\":\"PT0S\"",
+        "\"fields\":\"days,hours,iso,minutes,months,ms,seconds,sign,weeks,years\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// Feb 29 anniversaries: jiff (Temporal) counts a year from Feb 29 as complete only once the
+/// calendar reaches Mar 1 in a common year — pinned so a jiff upgrade that changes it fails (R2).
+#[test]
+fn feb29_anniversary_rule() {
+    let out = run_script(
+        "function handler() { const date = $std.datetime.date; \
+           return json({ \
+             feb28: date('2027-02-28').diff_in('2024-02-29', 'years'), \
+             mar01: date('2027-03-01').diff_in('2024-02-29', 'years'), \
+             span: date('2027-02-28').diff_span('2024-02-29', 'years').iso, \
+             leap: date('2028-02-29').diff_in('2024-02-29', 'years'), \
+           }); }",
+    );
+    for expected in [
+        "\"feb28\":2",
+        "\"mar01\":3",
+        "\"span\":\"P2Y11M30D\"",
+        "\"leap\":4",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// `diff_span`/`diff_in` errors lead with the method name; mixed types are refused.
+#[test]
+fn diff_span_errors() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { f(); return 'no throw'; } catch (e) { return e.message; } }; \
+           const t = D.parse('2026-07-10T00:00:00Z'); const d = date('2026-07-10'); \
+           return json({ \
+             unit: msg(() => t.diff_span(t, 'fortnights')), \
+             dunit: msg(() => d.diff_span(d, 'hours')), \
+             dinunit: msg(() => d.diff_in(d, 'hours')), \
+             badStr: msg(() => t.diff_span('bad')), \
+             dbadStr: msg(() => d.diff_span('bad')), \
+             mixed: msg(() => t.diff_span(d)), \
+             dmixed: msg(() => d.diff_span(t)), \
+             dinMixed: msg(() => d.diff_in(t, 'days')), \
+             tdin: msg(() => t.diff_in(t, 'decades')), \
+           }); }",
+    );
+    for expected in [
+        "\"unit\":\"diff_span: unknown unit 'fortnights'\"",
+        "\"dunit\":\"diff_span: unknown unit 'hours'\"",
+        "\"dinunit\":\"diff_in: unknown unit 'hours'\"",
+        "\"badStr\":\"diff_span: ",
+        "\"dbadStr\":\"diff_span: ",
+        "\"mixed\":\"cannot compare a datetime with a date\"",
+        "\"dmixed\":\"cannot compare a date with a datetime\"",
+        "\"dinMixed\":\"cannot compare a date with a datetime\"",
+        "\"tdin\":\"diff_in: unknown unit 'decades'\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}

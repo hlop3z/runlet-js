@@ -416,6 +416,11 @@ re-proposes them without knowing why they went.
   `civil::DateTime`s offset from the epoch because jiff `Timestamp` stops ~2h short of it.
   Arithmetic on a view follows the local calendar (Temporal `ZonedDateTime.add`: calendar units
   keep wall-clock time, clock units exact, gap → forward, fold → earlier); `from` rejects a gap.
+  `diff_span` (both types) is jiff `until` (`ZonedDateTime` on a view, civil UTC `DateTime`
+  without one, `Date` for a `PlainDate`), whose intermediate resolution matches `add`, so
+  `other.add(span.iso) == this` (property-tested, `diff_span_round_trips`). A zoned `diff_span`
+  in the last days of 9999 errors (jiff `Timestamp` range), never clamps. The Feb 29 anniversary
+  rule (a year completes on Mar 1 in a common year) is pinned by `feb29_anniversary_rule`.
   Historic LMT offsets with seconds render minute-rounded and, with a `[Zone]` suffix, parse back
   exactly (Temporal's rule). Zone names are case-sensitive (they flow into outputs; Java/Python
   reject mis-cased names) with a "did you mean" hint. A `:60` leap second reads as `:59` (as

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use jiff::civil::{Date, DateTime, Time};
 use jiff::fmt::temporal::{Pieces, PiecesOffset, TimeZoneAnnotationKind};
 use jiff::tz::{self, AmbiguousOffset, Offset, TimeZone};
-use jiff::{SignedDuration, Span, Timestamp};
+use jiff::{SignedDuration, Span, Timestamp, Unit, ZonedDateTime};
 use regex::{Captures, Regex};
 use serde_json::Value;
 
@@ -75,6 +75,7 @@ pub(super) fn datetime_dispatch(op: &str, payload: &Value) -> Result<Value, Stri
         "iso" => datetime_iso(payload),
         "format" => datetime_format(payload),
         "diff" => datetime_diff(payload),
+        "diff_span" => datetime_diff_span(payload),
         other => Err(format!("unknown datetime op: '{other}'")),
     }
 }
@@ -608,6 +609,130 @@ fn datetime_diff(payload: &Value) -> Result<Value, String> {
     }))
 }
 
+/// The largest units `diff_span` accepts, by their `SpanUnit` names. A date takes the first four.
+const SPAN_UNITS: [(&str, Unit); 8] = [
+    ("years", Unit::Year),
+    ("months", Unit::Month),
+    ("weeks", Unit::Week),
+    ("days", Unit::Day),
+    ("hours", Unit::Hour),
+    ("minutes", Unit::Minute),
+    ("seconds", Unit::Second),
+    ("ms", Unit::Millisecond),
+];
+
+/// The jiff unit for `diff_span`'s `largest` field, among the first `allowed` of [`SPAN_UNITS`].
+pub(super) fn span_largest(payload: &Value, allowed: usize) -> Result<Unit, String> {
+    let name = field_str(payload, "largest")?;
+    SPAN_UNITS
+        .iter()
+        .take(allowed)
+        .find(|(known, _unit)| *known == name)
+        .map(|(_known, unit)| *unit)
+        .ok_or_else(|| format!("diff_span: unknown unit '{name}'"))
+}
+
+/// `diff_span {a, b, zone?, largest}` → the span `a − b` from jiff `until`, on the calendar of
+/// `zone` (Temporal `ZonedDateTime.until`: calendar units on the wall clock, the rest exact, with
+/// the same gap/fold resolution as `add`), so `add(b, span) == a`. Without a zone the calendar is
+/// UTC's, computed on civil UTC datetimes so the whole range (up to the 9999 sentinel) works.
+fn datetime_diff_span(payload: &Value) -> Result<Value, String> {
+    let first = field_i64(payload, "a")?;
+    let second = field_i64(payload, "b")?;
+    let largest = span_largest(payload, SPAN_UNITS.len())?;
+    let span = match payload.get("zone").and_then(Value::as_str) {
+        None => utc_civil(second)?
+            .until((largest, utc_civil(first)?))
+            .map_err(|_err| OUT_OF_RANGE.to_owned())?,
+        Some(name) => {
+            let tz = parse_zone(name)?;
+            zoned(second, &tz)?
+                .until((largest, &zoned(first, &tz)?))
+                .map_err(|_err| ZONED_OUT_OF_RANGE.to_owned())?
+        }
+    };
+    span_json(&span)
+}
+
+/// Error for a zoned difference that needs an instant past jiff's `Timestamp::MAX` (~26 h before
+/// the end of 9999); the intermediate steps of `until` can reach up to a day further than the
+/// operands, so the last few days of 9999 may fail. Never clamped.
+const ZONED_OUT_OF_RANGE: &str =
+    "timestamp out of range for a zoned view (the last days of year 9999 are not supported)";
+
+/// Instant `ms` viewed in `tz`, or [`ZONED_OUT_OF_RANGE`] past jiff's `Timestamp` range.
+fn zoned(ms: i64, tz: &TimeZone) -> Result<ZonedDateTime, String> {
+    let _: (DateTime, Offset) = local_at(ms, tz)?;
+    Timestamp::from_millisecond(ms)
+        .map(|instant| instant.to_zoned_datetime(tz.clone()))
+        .map_err(|_err| ZONED_OUT_OF_RANGE.to_owned())
+}
+
+/// The wire form of a span: every field signed (`sign` is -1, 0 or 1), plus its ISO 8601 `iso`.
+/// Spans come from millisecond instants, so there are no micro- or nanoseconds.
+pub(super) fn span_json(span: &Span) -> Result<Value, String> {
+    Ok(serde_json::json!({
+        "sign": span.signum(),
+        "years": span.get_years(),
+        "months": span.get_months(),
+        "weeks": span.get_weeks(),
+        "days": span.get_days(),
+        "hours": span.get_hours(),
+        "minutes": span.get_minutes(),
+        "seconds": span.get_seconds(),
+        "ms": span.get_milliseconds(),
+        "iso": span_iso(span)?,
+    }))
+}
+
+/// ISO 8601 duration text for a span: `PT0S` when zero, a leading `-` when negative, and the
+/// milliseconds as a fraction of the seconds (`PT1.5S`) — the form the `duration` parser reads.
+fn span_iso(span: &Span) -> Result<String, String> {
+    if span.is_zero() {
+        return Ok("PT0S".to_owned());
+    }
+    let total_ms = span
+        .get_seconds()
+        .unsigned_abs()
+        .checked_mul(1000)
+        .and_then(|ms| ms.checked_add(span.get_milliseconds().unsigned_abs()))
+        .ok_or_else(|| "duration is out of range".to_owned())?;
+    let (secs, millis) = divmod(total_ms, 1000)?;
+    let seconds = if millis == 0 {
+        format!("{secs}")
+    } else {
+        let fraction = format!("{millis:03}");
+        format!("{secs}.{}", fraction.trim_end_matches('0'))
+    };
+    let component = |value: u64, designator: char| {
+        if value == 0 {
+            String::new()
+        } else {
+            format!("{value}{designator}")
+        }
+    };
+    let date_part = [
+        component(u64::from(span.get_years().unsigned_abs()), 'Y'),
+        component(u64::from(span.get_months().unsigned_abs()), 'M'),
+        component(u64::from(span.get_weeks().unsigned_abs()), 'W'),
+        component(u64::from(span.get_days().unsigned_abs()), 'D'),
+    ]
+    .concat();
+    let time_part = [
+        component(u64::from(span.get_hours().unsigned_abs()), 'H'),
+        component(span.get_minutes().unsigned_abs(), 'M'),
+        if total_ms == 0 {
+            String::new()
+        } else {
+            format!("{seconds}S")
+        },
+    ]
+    .concat();
+    let sign = if span.is_negative() { "-" } else { "" };
+    let time = if time_part.is_empty() { "" } else { "T" };
+    Ok(format!("{sign}P{date_part}{time}{time_part}"))
+}
+
 /// Epoch millis → the UTC civil datetime, erroring outside the civil range.
 fn utc_civil(ms: i64) -> Result<DateTime, String> {
     EPOCH
@@ -746,6 +871,8 @@ mod datetime_profile_tests {
     //! DST transition of a year.
 
     use super::{datetime_dispatch, profile_patterns};
+    use crate::sys::date::date_dispatch;
+    use crate::sys::duration::duration_dispatch;
     use serde_json::{Value, json};
 
     /// `0000-01-01T00:00:00Z`.
@@ -754,6 +881,9 @@ mod datetime_profile_tests {
     const MAX_MS: i64 = 253_402_300_799_999;
     /// One day of milliseconds — zoned views within this of an edge may leave the range.
     const DAY_MS: i64 = 86_400_000;
+
+    /// Seeded pairs per round-trip property test.
+    const PAIRS: usize = 2_000;
 
     const ZONES: [&str; 16] = [
         "UTC",
@@ -861,5 +991,168 @@ mod datetime_profile_tests {
         for step in -192..192_i64 {
             assert_round_trips(paris_1911 + step * 900_000);
         }
+    }
+
+    /// Largest units the round-trip property covers (calendar and clock).
+    const ROUND_TRIP_UNITS: [&str; 4] = ["years", "months", "days", "hours"];
+
+    /// `b + a.diff_span(b).iso` through the dispatch functions: diff, parse the ISO 8601 output,
+    /// add it to `b` on the same zone's calendar. `Err` carries the failing step's message.
+    fn diff_then_add(a: i64, b: i64, zone: Option<&str>, largest: &str) -> Result<i64, String> {
+        let mut payload = json!({ "a": a, "b": b, "largest": largest });
+        if let Some(name) = zone {
+            payload["zone"] = json!(name);
+        }
+        let span = datetime_dispatch("diff_span", &payload)?;
+        let sign = span["sign"].as_i64().unwrap();
+        assert_eq!(sign, (a - b).signum(), "sign of {span}");
+        let iso = span["iso"].as_str().unwrap();
+        let dur = duration_dispatch("parse", &json!({ "text": iso }))
+            .map_err(|err| format!("{iso}: {err}"))?;
+        let mut add = json!({
+            "ms": b,
+            "months": dur["months"],
+            "days": dur["days"],
+            "fixed_ms": dur["fixed_ms"],
+        });
+        if let Some(name) = zone {
+            add["zone"] = json!(name);
+        }
+        datetime_dispatch("add", &add).map(|out| out.as_i64().unwrap())
+    }
+
+    /// Pairs: far apart (anywhere in range), near each other (within ~400 days, so month ends and
+    /// leap days matter), and within a few days around 2026 (every zone's DST transitions).
+    fn random_pair(rng: &mut Rng) -> (i64, i64) {
+        let a = rng.instant();
+        let near = |rng: &mut Rng, from: i64, reach: u64| {
+            let off = i64::try_from(rng.next() % (2 * reach + 1)).unwrap()
+                - i64::try_from(reach).unwrap();
+            (from + off).clamp(MIN_MS, MAX_MS)
+        };
+        match rng.next() % 3 {
+            0 => (a, rng.instant()),
+            1 => (a, near(rng, a, 400 * u64::try_from(DAY_MS).unwrap())),
+            _ => {
+                let start_2026 = 1_767_225_600_000_i64;
+                let year_ms = 365 * u64::try_from(DAY_MS).unwrap();
+                let anchor = start_2026 + i64::try_from(rng.next() % year_ms).unwrap();
+                let first = near(rng, anchor, 3 * u64::try_from(DAY_MS).unwrap());
+                (first, near(rng, anchor, 3 * u64::try_from(DAY_MS).unwrap()))
+            }
+        }
+    }
+
+    /// R7: `b.add(a.diff_span(b, u).iso) == a` on the receiver's calendar, for UTC and every zone.
+    #[test]
+    fn diff_span_round_trips() {
+        let mut rng = Rng(0xD1FF_5BA7);
+        for _ in 0..PAIRS {
+            let (a, b) = random_pair(&mut rng);
+            for largest in ROUND_TRIP_UNITS {
+                assert_eq!(
+                    diff_then_add(a, b, None, largest),
+                    Ok(a),
+                    "{a} - {b} UTC {largest}"
+                );
+                for zone in ZONES {
+                    match diff_then_add(a, b, Some(zone), largest) {
+                        Ok(out) => assert_eq!(out, a, "{a} - {b} in {zone} by {largest}"),
+                        Err(err) => assert!(
+                            [a, b]
+                                .iter()
+                                .any(|ms| *ms < MIN_MS + DAY_MS || *ms > MAX_MS - 4 * DAY_MS)
+                                && err.contains("out of range"),
+                            "{a} - {b} in {zone} by {largest}: {err}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same property for calendar dates: `b.add(a.diff_span(b, u).iso) == a`.
+    #[test]
+    fn date_diff_span_round_trips() {
+        let mut rng = Rng(0xDA7E_D1FF);
+        let day = |n: u64| {
+            date_dispatch(
+                "add",
+                &json!({"d": "0000-01-01", "months": 0, "days": n % 3_652_425}),
+            )
+            .unwrap()
+        };
+        for _ in 0..PAIRS {
+            let first = rng.next();
+            let second = if rng.next() % 2 == 0 {
+                rng.next()
+            } else {
+                first.wrapping_add(rng.next() % 800)
+            };
+            let (a, b) = (day(first), day(second));
+            for largest in ["years", "months", "weeks", "days"] {
+                let span =
+                    date_dispatch("diff_span", &json!({ "a": a, "b": b, "largest": largest }))
+                        .unwrap();
+                let iso = span["iso"].as_str().unwrap();
+                let dur = duration_dispatch("parse", &json!({ "text": iso })).unwrap();
+                assert_eq!(dur["fixed_ms"], json!(0), "{iso}");
+                let back = date_dispatch(
+                    "add",
+                    &json!({"d": b, "months": dur["months"], "days": dur["days"]}),
+                );
+                assert_eq!(back, Ok(a.clone()), "{a} - {b} by {largest}: {iso}");
+            }
+        }
+    }
+
+    /// Pinned values of the ISO 8601 output: zero, sign, fractional seconds, unit rejections.
+    #[test]
+    fn diff_span_iso_output() {
+        let span = |a: i64, b: i64, largest: &str| {
+            datetime_dispatch("diff_span", &json!({ "a": a, "b": b, "largest": largest }))
+        };
+        assert_eq!(span(5, 5, "days").unwrap()["iso"], json!("PT0S"));
+        assert_eq!(span(5, 5, "days").unwrap()["sign"], json!(0));
+        assert_eq!(span(1_500, 0, "days").unwrap()["iso"], json!("PT1.5S"));
+        assert_eq!(span(0, 1_500, "ms").unwrap()["iso"], json!("-PT1.5S"));
+        assert_eq!(span(0, 1_500, "ms").unwrap()["ms"], json!(-1_500));
+        assert_eq!(
+            span(90_061_001, 0, "days").unwrap()["iso"],
+            json!("P1DT1H1M1.001S")
+        );
+        assert_eq!(
+            span(0, 0, "fortnights"),
+            Err("diff_span: unknown unit 'fortnights'".to_owned())
+        );
+        let date = |largest: &str| {
+            date_dispatch(
+                "diff_span",
+                &json!({"a": "2026-07-10", "b": "2026-07-08", "largest": largest}),
+            )
+        };
+        assert_eq!(date("days").unwrap()["iso"], json!("P2D"));
+        assert_eq!(
+            date("hours"),
+            Err("diff_span: unknown unit 'hours'".to_owned())
+        );
+        // The whole range, at the end-of-time sentinel too (no zone: the civil UTC calendar).
+        assert_eq!(
+            span(MAX_MS, MIN_MS, "years").unwrap()["iso"],
+            json!("P9999Y11M30DT23H59M59.999S")
+        );
+        // A zoned view near jiff's `Timestamp::MAX` (~26 h before the sentinel) is an error, not a
+        // clamp; a few days inside it works.
+        let zoned = |a: i64| {
+            datetime_dispatch(
+                "diff_span",
+                &json!({"a": a, "b": 0, "zone": "America/New_York", "largest": "years"}),
+            )
+        };
+        let ts_max = jiff::Timestamp::MAX.as_millisecond();
+        let err = zoned(MAX_MS).unwrap_err();
+        assert!(err.contains("out of range for a zoned view"), "{err}");
+        assert!(zoned(ts_max + 1).is_err());
+        assert!(zoned(ts_max - 3 * DAY_MS).is_ok());
     }
 }
