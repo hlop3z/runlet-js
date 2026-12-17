@@ -210,3 +210,22 @@ fn missing_dir_is_error() {
     let err = discover(&dir, &[]).unwrap_err();
     assert_eq!(err.path, dir);
 }
+
+#[test]
+fn null_data_is_expected_null() {
+    let files = load_one(r#"{"cases": [{"name": "c", "expect": {"data": null}}]}"#).unwrap();
+    assert_eq!(files[0].cases[0].expect.data, Some(serde_json::Value::Null));
+}
+
+#[test]
+fn null_arrays_rejected() {
+    for field in ["effects", "logs", "requests"] {
+        let msg = err_of(&format!(
+            r#"{{"cases": [{{"name": "c", "expect": {{"data": 1, "{field}": null}}}}]}}"#
+        ));
+        assert!(
+            msg.contains(field) && msg.contains("must be an array") && msg.contains("\"c\""),
+            "{msg}"
+        );
+    }
+}

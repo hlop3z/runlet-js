@@ -9,8 +9,8 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 /// The JSON field names a [`Case`] accepts (kept in step with the struct by the schema drift test).
@@ -92,7 +92,8 @@ pub(crate) struct Case {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Expect {
-    /// Expected `data`.
+    /// Expected `data`; an explicit `null` means "expect JSON null" (`Some(Value::Null)`).
+    #[serde(default, deserialize_with = "present")]
     pub(crate) data: Option<Value>,
     /// Expected `error` (an explicit `null` is the same as absent).
     pub(crate) error: Option<Value>,
@@ -141,6 +142,15 @@ pub(crate) struct FixtureResponse {
     /// Response body (default `null`).
     #[serde(default)]
     pub(crate) body: Value,
+}
+
+/// Wraps any present value (including `null`) in `Some`, so `"data": null` is distinguishable
+/// from an absent key.
+fn present<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
 }
 
 /// serde default for `Case::profile`.
@@ -251,6 +261,7 @@ fn load_file(path: &Path) -> Result<Vec<Case>, FileError> {
         message,
     };
     let text = fs::read_to_string(path).map_err(|err| fail(format!("cannot read file: {err}")))?;
+    check_null_arrays(&text).map_err(fail)?;
     let parsed: TestFile =
         serde_json::from_str(&text).map_err(|err| fail(format!("invalid test file: {err}")))?;
     let mut cases = parsed.cases;
@@ -289,6 +300,31 @@ fn validate(case: &mut Case) -> Result<(), String> {
     }
     if case.live {
         case.profile = CaseProfile::Full;
+    }
+    Ok(())
+}
+
+/// Rejects an explicit `null` for `expect.effects` / `logs` / `requests` (they must be arrays),
+/// naming the case and field. Runs on the raw JSON because the typed parse would read `null` as
+/// absent. Malformed JSON is left for the typed parse to report.
+fn check_null_arrays(text: &str) -> Result<(), String> {
+    let Ok(raw) = serde_json::from_str::<Value>(text) else {
+        return Ok(());
+    };
+    let Some(cases) = raw.get("cases").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for case in cases {
+        let name = case.get("name").and_then(Value::as_str).unwrap_or_default();
+        for field in ["effects", "logs", "requests"] {
+            if case
+                .get("expect")
+                .and_then(|expect| expect.get(field))
+                .is_some_and(Value::is_null)
+            {
+                return Err(format!("case \"{name}\": expect.{field} must be an array"));
+            }
+        }
     }
     Ok(())
 }
