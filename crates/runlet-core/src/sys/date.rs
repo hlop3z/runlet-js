@@ -40,7 +40,7 @@ pub(super) fn date_dispatch(op: &str, payload: &Value) -> Result<Value, String> 
 }
 
 /// Renders a date as the canonical `YYYY-MM-DD` string.
-fn canonical(date: Date) -> Value {
+pub(super) fn canonical(date: Date) -> Value {
     Value::String(format!(
         "{:04}-{:02}-{:02}",
         date.year(),
@@ -50,7 +50,7 @@ fn canonical(date: Date) -> Value {
 }
 
 /// Passes `date` through when its year is within 0000..=9999 (jiff itself allows negative years).
-fn supported(date: Date) -> Result<Date, String> {
+pub(super) fn supported(date: Date) -> Result<Date, String> {
     if (0..=9999).contains(&date.year()) {
         Ok(date)
     } else {
@@ -93,8 +93,9 @@ fn looks_like_time_or_offset(rest: &str) -> bool {
     }
 }
 
-/// Parses a `YYYY-MM-DD` / `YYYYMMDD` string; jiff validates the calendar.
-fn parse_text(input: &str) -> Result<Date, String> {
+/// Parses a `YYYY-MM-DD` / `YYYYMMDD` string; jiff validates the calendar. Shared with the
+/// `business` domain, which parses holidays with it.
+pub(super) fn parse_text(input: &str) -> Result<Date, String> {
     let text = input;
     let invalid = || format!("date: cannot parse '{input}' (expected YYYY-MM-DD)");
     let Some((year_txt, month_txt, day_txt)) = split_digits(text) else {

@@ -1024,3 +1024,174 @@ fn diff_span_round_trips_on_receiver_calendar() {
     assert!(out.contains("\"same\":true"), "{out}");
     assert!(out.contains("\"utc\":false"), "{out}");
 }
+
+/// Caller-supplied business calendars (weekend + holidays) on both `PlainDate` and `DateTime`,
+/// computed in Rust.
+#[test]
+fn business_calendar_from_js() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const fs = { weekend: [5, 6] }; \
+           return json({ \
+             frisat: D.date('2026-07-09').add_business_days(1, fs).iso(), \
+             frisatIs: D.date('2026-07-10').is_business_day(fs), \
+             frisatSun: D.date('2026-07-12').is_business_day(fs), \
+             dateDefault: D.date('2026-07-10').add_business_days(1).iso(), \
+             dateHol: D.date('2026-07-10').add_business_days(1, { holidays: [D.date('2026-07-13')] }).iso(), \
+             dateBack: D.date('2026-07-14').add_business_days(-2, { holidays: ['2026-07-13'] }).iso(), \
+             dateZeroSat: D.date('2026-07-11').add_business_days(0).iso(), \
+             satHol: D.date('2026-07-10').add_business_days(1, { holidays: ['2026-07-11'] }).iso(), \
+             between: D.date('2026-07-06').business_days_between('2026-07-13'), \
+             betweenNeg: D.date('2026-07-13').business_days_between(D.date('2026-07-06')), \
+             betweenHol: D.date('2026-07-06').business_days_between('2026-07-13', { holidays: ['2026-07-08'] }), \
+             zoned: D.parse('2026-07-10T15:00:00Z').in_zone('America/New_York') \
+                      .add_business_days(1, { holidays: ['2026-07-13'] }).iso(), \
+             zonedIs: D.parse('2026-07-11T02:00:00Z').in_zone('America/New_York').is_business_day(), \
+             utcIs: D.parse('2026-07-11T02:00:00Z').is_business_day(), \
+             zonedBetween: D.parse('2026-07-11T02:00:00Z').in_zone('America/New_York') \
+                             .business_days_between('2026-07-13T12:00:00Z'), \
+             utcBetween: D.parse('2026-07-11T02:00:00Z').business_days_between(D.parse('2026-07-13T12:00:00Z')), \
+             msBetween: D.parse('2026-07-06T00:00:00Z').business_days_between(Date.UTC(2026, 6, 13)), \
+             weekendStill: D.parse('2026-07-10T00:00:00Z').is_weekend() }); }",
+    );
+    for expected in [
+        "\"frisat\":\"2026-07-12\"",
+        "\"frisatIs\":false",
+        "\"frisatSun\":true",
+        "\"dateDefault\":\"2026-07-13\"",
+        "\"dateHol\":\"2026-07-14\"",
+        "\"dateBack\":\"2026-07-09\"",
+        "\"dateZeroSat\":\"2026-07-11\"",
+        "\"satHol\":\"2026-07-13\"",
+        "\"between\":5",
+        "\"betweenNeg\":-5",
+        "\"betweenHol\":4",
+        "\"zoned\":\"2026-07-14T11:00:00-04:00[America/New_York]\"",
+        "\"zonedIs\":true",
+        "\"utcIs\":false",
+        "\"zonedBetween\":1",
+        "\"utcBetween\":0",
+        "\"msBetween\":5",
+        "\"weekendStill\":false",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+}
+
+/// Business-calendar rejections: `n`, the calendar shape and caps, and mixed operand types. Every
+/// message leads with the method name or `business calendar:`.
+#[test]
+fn business_calendar_rejections() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const d = D.date('2026-07-10'); \
+           const t = D.parse('2026-07-10T00:00:00Z'); \
+           function msg(f) { try { f(); return 'no error'; } catch (e) { return String(e.message); } } \
+           const many = []; for (let i = 0; i < 10001; i++) many.push('2026-07-13'); \
+           const trip = { toJSON() { throw new Error('serialized'); } }; \
+           function tripwire(len) { const a = []; for (let i = 0; i < len; i++) a.push(trip); return a; } \
+           return json({ \
+             dFrac: msg(() => d.add_business_days(1.5)), \
+             dBig: msg(() => d.add_business_days(100001)), \
+             dOk: d.add_business_days(100000).iso(), \
+             tOk: t.add_business_days(-100000).iso(), \
+             all7: msg(() => d.add_business_days(1, { weekend: [1,2,3,4,5,6,7] })), \
+             dup: msg(() => t.is_business_day({ weekend: [6, 6] })), \
+             range: msg(() => d.business_days_between('2026-07-13', { weekend: [0] })), \
+             tooMany: msg(() => d.add_business_days(1, { holidays: many })), \
+             badHol: msg(() => d.is_business_day({ holidays: ['nope'] })), \
+             dtHol: msg(() => d.is_business_day({ holidays: [t] })), \
+             calType: msg(() => d.add_business_days(1, 5)), \
+             calTypeT: msg(() => t.is_business_day('x')), \
+             mixD: msg(() => d.business_days_between(t)), \
+             mixT: msg(() => t.business_days_between(d)), \
+             badOther: msg(() => d.business_days_between(5)), \
+             badOtherT: msg(() => t.business_days_between('nope')), \
+             zeroCal: msg(() => d.add_business_days(0, { weekend: [8] })), \
+             typo: msg(() => d.add_business_days(1, { holiday: ['2026-07-13'] })), \
+             jsHolCap: msg(() => t.business_days_between('2026-07-13T00:00:00Z', { holidays: tripwire(10001) })), \
+             jsWkCap: msg(() => d.is_business_day({ weekend: tripwire(8) })), \
+             atCap: msg(() => d.is_business_day({ holidays: tripwire(10000) })), \
+             outOfRange: msg(() => D.date('9999-12-30').add_business_days(5)) }); }",
+    );
+    assert!(!out.contains("no error"), "{out}");
+    for expected in [
+        "\"dFrac\":\"add_business_days: n must be an integer\"",
+        "\"dBig\":\"add_business_days: |n| exceeds 100000\"",
+        "\"all7\":\"business calendar: weekend cannot be all 7 days\"",
+        "\"dup\":\"business calendar: weekend must be distinct ISO weekdays 1-7\"",
+        "\"range\":\"business calendar: weekend must be distinct ISO weekdays 1-7\"",
+        "\"tooMany\":\"business calendar: more than 10000 holidays\"",
+        "\"badHol\":\"business calendar: date: cannot parse 'nope' (expected YYYY-MM-DD)\"",
+        "\"dtHol\":\"business calendar: date: expected a calendar date (YYYY-MM-DD), got a date-time\"",
+        "\"calType\":\"add_business_days: calendar must be an object\"",
+        "\"calTypeT\":\"is_business_day: calendar must be an object\"",
+        "\"mixD\":\"cannot compare a date with a datetime\"",
+        "\"mixT\":\"cannot compare a datetime with a date\"",
+        "\"badOther\":\"business_days_between: expected a date or date string\"",
+        "\"zeroCal\":\"business calendar: weekend must be distinct ISO weekdays 1-7\"",
+        "\"typo\":\"add_business_days: unknown calendar key 'holiday'\"",
+        // O(1) JS pre-checks: an oversize list throws before any entry is serialized.
+        "\"jsHolCap\":\"business calendar: more than 10000 holidays\"",
+        "\"jsWkCap\":\"business calendar: weekend must be distinct ISO weekdays 1-7\"",
+        // At the cap the list is serialized (the tripwire fires), proving the bound is exact.
+        "\"atCap\":\"serialized\"",
+        "\"outOfRange\":\"add_business_days: date out of range (supported: years 0000-9999)\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    // The JS pre-check and the Rust cap agree: 100000 passes both (a lower Rust cap would fail
+    // here), 100001 is refused (the Rust unit test pins the Rust side of the same bound).
+    assert!(out.contains("\"dOk\":\"2409-10-30\""), "{out}");
+    assert!(out.contains("\"tOk\":"), "{out}");
+    assert!(
+        out.contains("\"badOtherT\":\"business_days_between: "),
+        "{out}"
+    );
+}
+
+/// A business-day result landing in a DST gap moves forward (the `add({days})` rule). Africa/Cairo
+/// springs forward 00:00 → 01:00 on Friday 2026-04-24 (last Friday of April), a business day.
+#[test]
+fn business_days_dst_gap_moves_forward() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const thu = D.parse('2026-04-23T00:30:00+02:00').in_zone('Africa/Cairo'); \
+           return json({ \
+             thu: thu.iso(), \
+             fri: thu.add_business_days(1).iso(), \
+             viaAdd: thu.add({ days: 1 }).iso() }); }",
+    );
+    assert!(
+        out.contains("\"thu\":\"2026-04-23T00:30:00+02:00[Africa/Cairo]\""),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"fri\":\"2026-04-24T01:30:00+03:00[Africa/Cairo]\""),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"viaAdd\":\"2026-04-24T01:30:00+03:00[Africa/Cairo]\""),
+        "{out}"
+    );
+}
+
+/// The business-calendar methods work under the deterministic profile.
+#[test]
+fn business_calendar_deterministic() {
+    let out = run_profiled(
+        "function handler() { \
+           const D = $std.datetime; \
+           return json({ \
+             a: D.date('2026-07-10').add_business_days(1, { holidays: ['2026-07-13'] }).iso(), \
+             b: D.parse('2026-07-10T00:00:00Z').business_days_between('2026-07-17T00:00:00Z'), \
+             c: D.date('2026-07-12').is_business_day({ weekend: [5, 6] }) }); }",
+        Profile::Deterministic,
+    );
+    assert!(out.contains("\"a\":\"2026-07-14\""), "{out}");
+    assert!(out.contains("\"b\":5"), "{out}");
+    assert!(out.contains("\"c\":true"), "{out}");
+}

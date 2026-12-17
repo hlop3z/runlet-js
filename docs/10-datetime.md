@@ -159,16 +159,50 @@ d.end_of("month").iso(); // "2026-07-31T23:59:59.999Z"
 d.start_of("quarter"); // first instant of the calendar quarter
 ```
 
-### Business days (skip the weekend)
+### Business days (weekends and holidays)
 
-Saturdays and Sundays are skipped. (Holidays are **not** — those are country/company specific.)
+By default Saturday and Sunday are skipped. Holidays differ by country and company, so runlet
+ships none: pass your own **calendar** as the last argument, `{ weekend?, holidays? }`.
 
 ```js
-var fri = $std.datetime.parse("2026-07-10T00:00:00Z"); // a Friday
+var D = $std.datetime;
+var fri = D.parse("2026-07-10T00:00:00Z"); // a Friday
 fri.add_business_days(1).weekday(); // 1 (the next Monday)
 fri.is_weekend(); // false
 fri.is_business_day(); // true
+
+// Holidays: strings or dates. Monday the 13th is off, so Friday + 1 lands on Tuesday.
+var cal = { holidays: ["2026-07-13", D.date("2026-12-25")] };
+D.date("2026-07-10").add_business_days(1, cal).iso(); // "2026-07-14"
+
+// A Friday/Saturday weekend (ISO weekdays: 1 = Monday … 7 = Sunday):
+var gulf = { weekend: [5, 6] };
+D.date("2026-07-09").add_business_days(1, gulf).iso(); // "2026-07-12" (Thursday → Sunday)
+D.date("2026-07-12").is_business_day(gulf); // true
+
+// Counting: the half-open range [start, end), like numpy's busday_count.
+D.date("2026-07-06").business_days_between("2026-07-13"); // 5 (Mon..Fri, the end excluded)
+D.date("2026-07-13").business_days_between("2026-07-06"); // -5 (other is earlier)
 ```
+
+The same three methods work on a date and on a `datetime`:
+
+- `add_business_days(n, cal?)`, `is_business_day(cal?)`, `business_days_between(other, cal?)`.
+- On a `datetime` the calendar date is taken in its **view zone** (`in_zone`), and the
+  **wall-clock time is kept**: 11:00 on Friday + 1 business day is 11:00 on the next business
+  day. If that time does not exist (a DST gap), it moves forward, as `add({ days })` does.
+  `business_days_between` takes both dates in this value's view zone.
+- Starting on a weekend or a holiday steps to the next business day when `n > 0` and to the
+  previous one when `n < 0`: Saturday + 1 is Monday, Saturday − 1 is Friday.
+- `add_business_days(0)` returns the value **unchanged**, even on a weekend.
+- A holiday that falls on a weekend day changes nothing (it doesn't use up an extra day).
+- `is_weekend()` is always Saturday/Sunday; it ignores any calendar.
+- Rules and limits (each throws): `n` must be an integer with `|n| <= 100000`
+  (`add_business_days: |n| exceeds 100000`); `weekend` holds 0–6 distinct values 1–7 (all seven
+  throws: `business calendar: weekend cannot be all 7 days`); at most 10000 `holidays`, each a
+  `YYYY-MM-DD` date (a time throws); an unknown calendar key such as `holiday` throws.
+- The math runs in Rust: adding steps day by day (bounded by the limits) and counting never
+  walks the range, so even `0000-01-01` to `9999-12-31` is instant.
 
 ## How far apart? Compare?
 
@@ -343,7 +377,8 @@ return json({ due: d, local: d.in_zone("Asia/Tokyo") }, null);
 - **Read:** `year/month/day/hour/minute/second/millisecond`, `weekday` (1=Mon), `quarter`,
   `day_of_year`, `iso_week`, `days_in_month`.
 - **Math:** `add({…})` / `sub({…})` (months/years clamp end-of-month; on a view, calendar units follow local time), `start_of/end_of("day|week|month|quarter|year")`,
-  `add_business_days(n)`, `is_weekend/is_business_day`.
+  `add_business_days(n, cal?)`, `is_business_day(cal?)`, `business_days_between(o, cal?)` (also on
+  dates; `cal = { weekend?: [6, 7], holidays?: [...] }`), `is_weekend()`.
 - **Compare:** `diff(o)` / `diff_in(o, unit)` / `diff_span(o, largest?)` (calendar, ISO 8601 `iso`), `cmp/eq/lt/lte/gt/gte`, `is_between(lo, hi)`.
 - **Dates:** `$std.datetime.date(x)` → `year/month/day/weekday/…`, `add/sub({years,months,weeks,days})`,
   `start_of/end_of("week|month|quarter|year")`, `cmp/eq/lt/…/is_between`, `diff_span(o, largest?)`, `diff_in(o, "days|weeks|months|years")`, `iso()`, `format(p)`;
