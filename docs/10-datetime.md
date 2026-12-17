@@ -146,8 +146,18 @@ Rejected with an `add:` / `sub:` error (never rounded):
 - a value too large to represent;
 - a time part on a `date` (`"PT1H"` throws `a date has no time units`).
 
-An argument that is neither an object nor a string (`add(5)`, `add(null)`, `add()`) throws
-`add: delta must be an object or ISO 8601 duration string`.
+An argument that is neither a plain object nor a string (`add(5)`, `add(null)`, `add()`, a
+`date`, a JS `Date`, a `Map`) throws
+`add: delta must be a plain object or ISO 8601 duration string`.
+
+Object values are checked the same way, never coerced (both types):
+
+- `years`, `months`, `weeks`, `days` must be integers: `add({ days: 1.5 })`, `add({ days: "2" })`,
+  `add({ days: NaN })`, `add({ days: null })` throw `add: days must be an integer`;
+- `hours`, `minutes`, `seconds`, `ms` must be finite numbers (`add: hours must be a number`);
+  fractions are fine (`{ hours: 1.5 }` is 90 minutes) as long as the total is whole milliseconds,
+  else `add: duration finer than milliseconds` (`{ ms: 0.5 }`);
+- a total too large to represent throws `add: duration out of range`.
 
 ### Snap to the start or end of a period
 

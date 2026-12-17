@@ -378,7 +378,10 @@ interface DateTimeParts {
 /**
  * A shift for {@link DateTime.add} / {@link DateTime.sub}. `years`/`months` are calendar units
  * (end-of-month-clamped: Jan 31 + 1 month → Feb 28/29); the rest are fixed-length.
- * Any other key (a typo such as `day`) throws `add: unknown unit 'day'`.
+ * Any other key (a typo such as `day`) throws `add: unknown unit 'day'`. Calendar units must be
+ * integers (`add: days must be an integer`); clock units must be finite numbers summing to whole
+ * milliseconds (`add: hours must be a number`, `add: duration finer than milliseconds`). Only a
+ * plain object is a delta: a `Date`, `Map` or date/datetime value throws.
  */
 interface DateTimeDelta {
   years?: number;

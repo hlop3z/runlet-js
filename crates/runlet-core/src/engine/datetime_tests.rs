@@ -871,8 +871,8 @@ fn add_rejects_non_object_delta() {
              d0: msg(() => d.add()), \
            }); }",
     );
-    let add = "add: delta must be an object or ISO 8601 duration string";
-    let sub = "sub: delta must be an object or ISO 8601 duration string";
+    let add = "add: delta must be a plain object or ISO 8601 duration string";
+    let sub = "sub: delta must be a plain object or ISO 8601 duration string";
     for key in ["t5", "tt", "tn", "t0", "d5", "dn", "d0"] {
         assert!(
             out.contains(&format!("\"{key}\":\"{add}\"")),
@@ -883,6 +883,85 @@ fn add_rejects_non_object_delta() {
         assert!(
             out.contains(&format!("\"{key}\":\"{sub}\"")),
             "{key}: {out}"
+        );
+    }
+}
+
+/// Delta values are validated, never coerced: calendar units must be safe integers, clock units
+/// finite numbers summing to whole milliseconds; only a plain object (or a string) is a delta.
+#[test]
+fn add_validates_delta_values() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { return 'no throw: ' + f(); } catch (e) { return e.message; } }; \
+           const t = D.parse('2026-01-01T00:00:00Z'); const d = date('2026-07-10'); \
+           return json({ \
+             tStr: msg(() => t.add({ weeks: '1', days: '2' })), \
+             tBool: msg(() => t.add({ days: true })), \
+             tNaN: msg(() => t.add({ days: NaN })), \
+             tNull: msg(() => t.add({ days: null })), \
+             tFrac: msg(() => t.add({ days: 1.5 })), \
+             tYears: msg(() => t.sub({ years: 1e300 })), \
+             tMonthsSum: msg(() => t.add({ years: Number.MAX_SAFE_INTEGER })), \
+             tHalfMs: msg(() => t.add({ ms: 0.5 })), \
+             tInf: msg(() => t.add({ hours: Infinity })), \
+             tHStr: msg(() => t.add({ hours: '1' })), \
+             tSubNaN: msg(() => t.sub({ minutes: NaN })), \
+             tSubFine: msg(() => t.sub({ seconds: 0.0005 })), \
+             tHuge: msg(() => t.add({ hours: 1e300 })), \
+             tDate: msg(() => t.add(d)), \
+             tJsDate: msg(() => t.add(new Date(0))), \
+             tMap: msg(() => t.sub(new Map())), \
+             tOkFrac: t.add({ hours: 1.5 }).iso(), \
+             tOkUndef: t.add({ days: undefined, hours: 1 }).iso(), \
+             tOkNullProto: t.add(Object.assign(Object.create(null), { days: 1 })).iso(), \
+             dStr: msg(() => d.add({ weeks: '1' })), \
+             dBool: msg(() => d.add({ days: true })), \
+             dNaN: msg(() => d.sub({ days: NaN })), \
+             dNull: msg(() => d.add({ days: null })), \
+             dDate: msg(() => d.add(new Date(0))), \
+             dMap: msg(() => d.add(new Map())), \
+             dDt: msg(() => d.add(t)), \
+             dSubD: msg(() => d.sub(date('2026-01-01'))), \
+             dOkNullProto: d.add(Object.assign(Object.create(null), { days: 1 })).iso(), \
+           }); }",
+    );
+    let add_obj = "add: delta must be a plain object or ISO 8601 duration string";
+    let sub_obj = "sub: delta must be a plain object or ISO 8601 duration string";
+    for (key, expected) in [
+        ("tStr", "add: weeks must be an integer"),
+        ("tBool", "add: days must be an integer"),
+        ("tNaN", "add: days must be an integer"),
+        ("tNull", "add: days must be an integer"),
+        ("tFrac", "add: days must be an integer"),
+        ("tYears", "sub: years must be an integer"),
+        ("tMonthsSum", "add: duration out of range"),
+        ("tHalfMs", "add: duration finer than milliseconds"),
+        ("tInf", "add: hours must be a number"),
+        ("tHStr", "add: hours must be a number"),
+        ("tSubNaN", "sub: minutes must be a number"),
+        ("tSubFine", "sub: duration finer than milliseconds"),
+        ("tHuge", "add: duration out of range"),
+        ("tDate", add_obj),
+        ("tJsDate", add_obj),
+        ("tMap", sub_obj),
+        ("tOkFrac", "2026-01-01T01:30:00Z"),
+        ("tOkUndef", "2026-01-01T01:00:00Z"),
+        ("tOkNullProto", "2026-01-02T00:00:00Z"),
+        ("dStr", "add: weeks must be an integer"),
+        ("dBool", "add: days must be an integer"),
+        ("dNaN", "sub: days must be an integer"),
+        ("dNull", "add: days must be an integer"),
+        ("dDate", add_obj),
+        ("dMap", add_obj),
+        ("dDt", add_obj),
+        ("dSubD", sub_obj),
+        ("dOkNullProto", "2026-07-11"),
+    ] {
+        assert!(
+            out.contains(&format!("\"{key}\":\"{expected}\"")),
+            "{key} → {expected}: {out}"
         );
     }
 }
