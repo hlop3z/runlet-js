@@ -55,6 +55,10 @@ pub struct HttpResponse {
 }
 
 /// Sends a validated request and returns the response, or an in-band [`HttpError`].
+///
+/// The core only checks the URL scheme and `allowed_hosts` before calling a transport. A
+/// transport that performs real network I/O therefore owns the private-IP check, DNS pinning and
+/// redirect validation itself (as the built-in transport does); fixture transports need none of it.
 pub trait HttpTransport: Send + Sync {
     /// Sends `req`. An `Err` becomes the script-visible `{ status: 0, error }` value.
     ///

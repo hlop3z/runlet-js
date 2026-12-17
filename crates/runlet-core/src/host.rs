@@ -72,7 +72,8 @@ pub enum CodeRef<'a> {
 /// The driver-backed capabilities are named in [`io`](Self::io) (their wrappers come from the
 /// host's registered [`CapabilityDef`]s); the in-engine `http`/`sys` still carry their
 /// config here. Under [`Profile::Deterministic`] every I/O capability is withheld regardless
-/// (the boundary is enforced by the engine, not trusted here).
+/// (the boundary is enforced by the engine, not trusted here); the one exception is `http`
+/// served by a caller-supplied deterministic (fixture) `HttpTransport`.
 #[derive(Debug, Clone, Copy)]
 pub struct CapabilitySet<'a> {
     /// Allowed hosts for the `http` HTTP client (empty = `http` disabled).

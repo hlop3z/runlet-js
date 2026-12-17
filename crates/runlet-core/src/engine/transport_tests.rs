@@ -43,9 +43,17 @@ impl HttpTransport for Stub {
 /// Runs `script` under `profile` with `api.example.com` allowed and `transport` supplied, and
 /// returns the handler's `data` value.
 fn run_data(script: &str, profile: Profile, transport: Stub) -> serde_json::Value {
+    run_data_with(script, profile, Some(transport))
+}
+
+/// Like [`run_data`], but `transport` may be absent (the server's default path).
+fn run_data_with(script: &str, profile: Profile, transport: Option<Stub>) -> serde_json::Value {
     let runtime = Runtime::new().expect("runtime");
     let hosts = ["api.example.com".to_owned()];
-    let transport: Arc<dyn HttpTransport> = Arc::new(transport);
+    let transport: Option<Arc<dyn HttpTransport>> = transport.map(|stub| {
+        let shared: Arc<dyn HttpTransport> = Arc::new(stub);
+        shared
+    });
     let params = ExecParams {
         runtime: &runtime,
         bytecode_cache: None,
@@ -56,7 +64,7 @@ fn run_data(script: &str, profile: Profile, transport: Stub) -> serde_json::Valu
         timeout: Duration::from_secs(5),
         profile,
         allowed_hosts: &hosts,
-        http_transport: Some(&transport),
+        http_transport: transport.as_ref(),
         sys_config: None,
         registry: None,
         enabled_io: &[],
@@ -136,4 +144,15 @@ fn transport_error_is_in_band() {
     );
     assert_eq!(data["status"], 0);
     assert_eq!(data["error"]["code"], "HTTP_NO_FIXTURE");
+}
+
+/// The server's default path: no transport supplied, hosts allowed, deterministic profile.
+#[test]
+fn deterministic_without_transport_has_no_http() {
+    let data = run_data_with(
+        "function handler() { return json(typeof $std.http); }",
+        Profile::Deterministic,
+        None,
+    );
+    assert_eq!(data, "undefined");
 }

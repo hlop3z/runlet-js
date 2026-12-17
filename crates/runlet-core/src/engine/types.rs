@@ -35,8 +35,9 @@ pub enum Profile {
     /// No I/O capabilities are injected (the in-engine `http` and every registered capability are
     /// withheld) and nondeterminism is neutralized on top of the existing
     /// `eval`/`Proxy` removal. Only the pure `$std` helpers (`$`, crypto, …), `emit`, and a
-    /// consumer-supplied read-of-declared-dependencies hook are available. The
-    /// in-transaction logic tier.
+    /// consumer-supplied read-of-declared-dependencies hook are available. The one exception is
+    /// `$std.http` when the caller supplies an `HttpTransport` that reports itself deterministic
+    /// (fixtures): it stays available, served by that transport. The in-transaction logic tier.
     Deterministic,
 }
 

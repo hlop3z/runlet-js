@@ -111,7 +111,8 @@ fn validate_url_rejects_non_http_scheme() {
 /// `url` crate's WHATWG host parser *before* classification, so an internal address written
 /// in an alternate encoding is blocked exactly as the dotted-quad form is. Pinned here so a
 /// future `url`-crate behavior change is caught by our suite, not silently reopened. Uses the
-/// same parse path `validate_url` runs (`reqwest::Url::parse` → `host_str` → `block_private_ip`).
+/// same host parse (`reqwest::Url::parse` → `host_str`) the transport's `block_private_ip` check
+/// consumes; `validate_url` itself only gates scheme and `allowed_hosts`.
 #[test]
 fn alt_encoded_loopback_canonicalizes_to_blocked() {
     for url in [
