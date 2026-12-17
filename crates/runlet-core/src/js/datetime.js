@@ -37,12 +37,26 @@
 
   // Epoch millis of another operand: a datetime value, an integer epoch-millis number, or a date
   // string (parsed, never coerced). Anything else throws rather than silently becoming NaN.
-  function msOf(other) {
+  // `method` is the calling method's name; every error starts with it.
+  function msOf(other, method) {
     if (isDateTime(other)) return other.ms;
     if (typeof other === "number" && Number.isInteger(other)) return other;
     if (typeof other === "string") return parse(other).ms;
     if (other instanceof PlainDate) throw new Error("cannot compare a datetime with a date");
-    throw new Error("datetime: expected a datetime, epoch ms or date string");
+    throw new Error(method + ": expected a datetime, epoch ms or date string");
+  }
+
+  // Delta keys a shift accepts; anything else (a typo such as `day`) throws instead of being
+  // silently ignored.
+  var DATETIME_UNITS = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "ms"];
+  function checkUnits(delta, allowed, method) {
+    var keys = Object.keys(delta || {});
+    for (var i = 0; i < keys.length; i++) {
+      if (allowed.indexOf(keys[i]) < 0) throw new Error(method + ": unknown unit '" + keys[i] + "'");
+    }
+  }
+  function checkPattern(pattern) {
+    if (typeof pattern !== "string") throw new Error("format: pattern must be a string");
   }
 
   // ---- calendar arithmetic ----------------------------------------------
@@ -63,26 +77,27 @@
     var hours = x.hours || 0, minutes = x.minutes || 0, seconds = x.seconds || 0, ms = x.ms || 0;
     return ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms;
   }
-  function shifted(self, delta, sign) {
+  function shifted(self, delta, sign, method) {
+    checkUnits(delta, DATETIME_UNITS, method);
     var p = payloadFor(self, {
       months: sign * monthsOf(delta), days: sign * daysOf(delta), fixed_ms: sign * fixedMs(delta),
     });
     return new DateTime(call("add", p), self.zone);
   }
-  DateTime.prototype.add = function (delta) { return shifted(this, delta, 1); };
-  DateTime.prototype.sub = function (delta) { return shifted(this, delta, -1); };
+  DateTime.prototype.add = function (delta) { return shifted(this, delta, 1, "add"); };
+  DateTime.prototype.sub = function (delta) { return shifted(this, delta, -1, "sub"); };
 
   // ---- difference -------------------------------------------------------
   var UNIT_MS = {
     ms: 1, seconds: 1000, minutes: 60000, hours: 3600000, days: 86400000, weeks: 604800000,
   };
   DateTime.prototype.diff = function (other) {
-    return call("diff", { a: this.ms, b: msOf(other) });
+    return call("diff", { a: this.ms, b: msOf(other, "diff") });
   };
   DateTime.prototype.diff_in = function (other, unit) {
     var per = UNIT_MS[unit];
     if (per === undefined) throw new Error("unknown diff unit: " + unit);
-    var whole = (this.ms - msOf(other)) / per;
+    var whole = (this.ms - msOf(other, "diff_in")) / per;
     return whole < 0 ? Math.ceil(whole) : Math.floor(whole); // whole units, truncated toward zero
   };
 
@@ -136,16 +151,19 @@
   };
 
   // ---- comparison (never reads the ambient clock) ----------------------
-  DateTime.prototype.cmp = function (o) {
-    var a = this.ms, b = msOf(o);
+  function cmpMs(self, o, method) {
+    var a = self.ms, b = msOf(o, method);
     return a < b ? -1 : a > b ? 1 : 0;
+  }
+  DateTime.prototype.cmp = function (o) { return cmpMs(this, o, "cmp"); };
+  DateTime.prototype.eq = function (o) { return cmpMs(this, o, "eq") === 0; };
+  DateTime.prototype.lt = function (o) { return cmpMs(this, o, "lt") < 0; };
+  DateTime.prototype.lte = function (o) { return cmpMs(this, o, "lte") <= 0; };
+  DateTime.prototype.gt = function (o) { return cmpMs(this, o, "gt") > 0; };
+  DateTime.prototype.gte = function (o) { return cmpMs(this, o, "gte") >= 0; };
+  DateTime.prototype.is_between = function (a, b) {
+    return cmpMs(this, a, "is_between") >= 0 && cmpMs(this, b, "is_between") <= 0;
   };
-  DateTime.prototype.eq = function (o) { return this.cmp(o) === 0; };
-  DateTime.prototype.lt = function (o) { return this.cmp(o) < 0; };
-  DateTime.prototype.lte = function (o) { return this.cmp(o) <= 0; };
-  DateTime.prototype.gt = function (o) { return this.cmp(o) > 0; };
-  DateTime.prototype.gte = function (o) { return this.cmp(o) >= 0; };
-  DateTime.prototype.is_between = function (a, b) { return this.gte(a) && this.lte(b); };
 
   // ---- timezone view ----------------------------------------------------
   DateTime.prototype.in_zone = function (zone) {
@@ -166,7 +184,8 @@
     return call("iso", p);
   };
   DateTime.prototype.format = function (pattern, zone) {
-    var p = { ms: this.ms, pattern: String(pattern) };
+    checkPattern(pattern);
+    var p = { ms: this.ms, pattern: pattern };
     var z = renderZone(this, zone);
     if (z !== undefined) p.zone = z;
     return call("format", p);
@@ -192,8 +211,10 @@
     var res = JSON.parse(__sys("date", op, JSON.stringify(payload)));
     if (res && res.error) {
       var msg = String(res.error);
-      var own = msg.indexOf(method + ":") === 0 || msg.indexOf("date:") === 0 ||
-        msg.indexOf("format:") === 0 || msg.indexOf("cannot compare") === 0;
+      // Rust messages say "date: …"; outside the date constructor the caller's method leads.
+      if (method !== "date" && msg.indexOf("date:") === 0) msg = method + msg.slice("date".length);
+      var own = msg.indexOf(method + ":") === 0 || msg.indexOf("format:") === 0 ||
+        msg.indexOf("cannot compare") === 0 || msg.indexOf("date:") === 0;
       throw new Error(own ? msg : method + ": " + msg);
     }
     return res.v;
@@ -207,11 +228,11 @@
 
   // The canonical `YYYY-MM-DD` of a date operand: a PlainDate or a date string. A DateTime is
   // refused, never truncated.
-  function dateOf(x) {
+  function dateOf(x, method) {
     if (isPlainDate(x)) return x.d;
     if (isDateTime(x)) throw new Error("cannot compare a date with a datetime");
-    if (typeof x === "string") return callDate("date", "parse", { input: x });
-    throw new Error("date: expected a date or date string");
+    if (typeof x === "string") return callDate(method, "parse", { input: x });
+    throw new Error(method + ": expected a date or date string");
   }
 
   function dateParts(self) {
@@ -229,6 +250,7 @@
       if (x[DATE_CLOCK_KEYS[i]] !== undefined) throw new Error(method + ": a date has no time units");
     }
     var keys = ["years", "months", "weeks", "days"];
+    checkUnits(x, keys, method);
     for (i = 0; i < keys.length; i++) {
       var v = x[keys[i]];
       if (v !== undefined && !Number.isSafeInteger(v)) {
@@ -259,29 +281,34 @@
   };
 
   // Canonical strings are zero-padded (years 0000–9999), so string order is chronological order.
-  PlainDate.prototype.cmp = function (o) {
-    var a = this.d, b = dateOf(o);
+  function cmpDate(self, o, method) {
+    var a = self.d, b = dateOf(o, method);
     return a < b ? -1 : a > b ? 1 : 0;
+  }
+  PlainDate.prototype.cmp = function (o) { return cmpDate(this, o, "cmp"); };
+  PlainDate.prototype.eq = function (o) { return cmpDate(this, o, "eq") === 0; };
+  PlainDate.prototype.lt = function (o) { return cmpDate(this, o, "lt") < 0; };
+  PlainDate.prototype.lte = function (o) { return cmpDate(this, o, "lte") <= 0; };
+  PlainDate.prototype.gt = function (o) { return cmpDate(this, o, "gt") > 0; };
+  PlainDate.prototype.gte = function (o) { return cmpDate(this, o, "gte") >= 0; };
+  PlainDate.prototype.is_between = function (a, b) {
+    return cmpDate(this, a, "is_between") >= 0 && cmpDate(this, b, "is_between") <= 0;
   };
-  PlainDate.prototype.eq = function (o) { return this.cmp(o) === 0; };
-  PlainDate.prototype.lt = function (o) { return this.cmp(o) < 0; };
-  PlainDate.prototype.lte = function (o) { return this.cmp(o) <= 0; };
-  PlainDate.prototype.gt = function (o) { return this.cmp(o) > 0; };
-  PlainDate.prototype.gte = function (o) { return this.cmp(o) >= 0; };
-  PlainDate.prototype.is_between = function (a, b) { return this.gte(a) && this.lte(b); };
 
   // Midnight (or `time`, "HH:mm[:ss]") on this date in `zone` (else UTC). A DST gap moves forward;
   // a fold takes the earlier time. The result is a zoned view when a zone is given.
   PlainDate.prototype.to_datetime = function (zone, time) {
     var p = { d: this.d };
-    if (zone !== undefined) p.zone = zone;
+    var z = zone === null ? undefined : zone; // null ≡ omitted
+    if (z !== undefined) p.zone = z;
     if (time !== undefined) p.time = time;
-    return new DateTime(callDate("to_datetime", "to_instant", p), zone);
+    return new DateTime(callDate("to_datetime", "to_instant", p), z);
   };
 
   PlainDate.prototype.iso = function () { return this.d; };
   PlainDate.prototype.format = function (pattern) {
-    return callDate("format", "format", { d: this.d, pattern: String(pattern) });
+    checkPattern(pattern);
+    return callDate("format", "format", { d: this.d, pattern: pattern });
   };
   PlainDate.prototype.toJSON = function () { return this.d; };
   PlainDate.prototype.toString = function () { return this.d; };
@@ -290,7 +317,7 @@
 
   // The calendar date this instant falls on in `zone` (else this view's zone, else UTC).
   DateTime.prototype.to_date = function (zone) {
-    var z = zone !== undefined ? zone : this.zone;
+    var z = zone !== undefined && zone !== null ? zone : this.zone;
     var p = { ms: this.ms };
     if (z !== undefined) p.zone = z;
     return new PlainDate(callDate("to_date", "of_instant", p));

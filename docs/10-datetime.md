@@ -192,6 +192,7 @@ json({ due: d }, null); // { "due": "2026-07-10" }
 - A date has the same readers as a `datetime` (`year`, `month`, `day`, `weekday`, `quarter`,
   `day_of_year`, `iso_week`, `days_in_month`) and `add`/`sub` with `years|months|weeks|days`.
   A time unit (`hours`, `minutes`, `seconds`, `ms`) throws: `add: a date has no time units`.
+  Any other key (a typo like `day`) throws on both types: `add: unknown unit 'day'`.
 - `date("2026-07-10T00:00:00Z")` throws. A string with a time or offset is not a date, and
   nothing is ever cut off silently. Leading/trailing spaces throw too.
 - `format` takes `YYYY YY MM DD`; `HH`, `mm`, `ss`, `SSS` throw.
@@ -213,6 +214,9 @@ D.date("2026-03-08").to_datetime("America/New_York", "02:30").iso();
 
 `to_datetime(zone?, time?)` gives midnight (or `"HH:mm"` / `"HH:mm:ss"`) in the zone, UTC when no
 zone is given. A DST gap moves forward; a repeated hour takes the earlier one.
+
+Errors start with the method you called (`to_datetime: invalid time '25:00' …`), and a `null`
+zone is the same as leaving it out. `format` needs a string pattern; `format()` throws.
 
 ## Get your answer out
 

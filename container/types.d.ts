@@ -346,6 +346,7 @@ interface DateTimeParts {
 /**
  * A shift for {@link DateTime.add} / {@link DateTime.sub}. `years`/`months` are calendar units
  * (end-of-month-clamped: Jan 31 + 1 month → Feb 28/29); the rest are fixed-length.
+ * Any other key (a typo such as `day`) throws `add: unknown unit 'day'`.
  */
 interface DateTimeDelta {
   years?: number;
@@ -497,7 +498,7 @@ interface PlainDateDelta {
 
 /**
  * An immutable calendar day (year, month, day) with no time and no zone. A date is a calendar day,
- * a datetime is an instant: convert explicitly with {@link to_datetime} / {@link DateTime.to_date};
+ * a datetime is an instant: convert explicitly with {@link PlainDate.to_datetime} / {@link DateTime.to_date};
  * comparing the two throws. Years 0000–9999.
  *
  * @example
