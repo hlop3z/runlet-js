@@ -458,12 +458,19 @@ interface DateTime {
   start_of(unit: DateTimeUnit): DateTime;
   /** The last instant of the `unit` containing this value (in the view zone). */
   end_of(unit: DateTimeUnit): DateTime;
-  /** `true` on a Saturday or Sunday (in the view zone). */
+  /** `true` on a Saturday or Sunday (in the view zone). Always Sat/Sun: it ignores any {@link BusinessCalendar}. */
   is_weekend(): boolean;
-  /** `true` on a weekday (Mon–Fri); holidays are **not** considered. */
-  is_business_day(): boolean;
-  /** Shifts by `n` business days, skipping weekends (negative `n` goes backward). */
-  add_business_days(n: number): DateTime;
+  /** `true` when this value's date (in the view zone) is neither a weekend day nor a holiday of `cal` (default: Sat/Sun weekend, no holidays). */
+  is_business_day(cal?: BusinessCalendar): boolean;
+  /**
+   * Shifts by `n` business days of `cal` (negative `n` goes backward), taking the date in the view
+   * zone and keeping the wall-clock time (a DST gap moves forward). Starting on a weekend or holiday
+   * steps to the next (or previous) business day in the direction of `n`; `n = 0` returns this value
+   * unchanged, even on a weekend. `n` must be an integer with `|n| <= 100000`.
+   */
+  add_business_days(n: number, cal?: BusinessCalendar): DateTime;
+  /** Business days of `cal` in the half-open range `[min, max)` of the two dates, both taken in this value's view zone; negative when `other` is earlier. */
+  business_days_between(other: DateTimeInput, cal?: BusinessCalendar): number;
   /** Compares by instant: `-1` if `this < other`, `0` if equal, `1` if greater. */
   cmp(other: DateTimeInput): number;
   /** `this === other` by instant. */
@@ -506,6 +513,20 @@ interface DateTime {
    * @example $std.datetime("2026-07-10T02:00:00Z").to_date("America/New_York").iso(); // "2026-07-09"
    */
   to_date(zone?: string): PlainDate;
+}
+
+/**
+ * A business calendar you supply for the business-day methods (runlet ships no holiday data).
+ * Omitted, it means a Saturday/Sunday weekend and no holidays. An unknown key throws.
+ *
+ * @example
+ * const cal = { weekend: [5, 6], holidays: ["2026-12-25", $std.datetime.date("2027-01-01")] };
+ */
+interface BusinessCalendar {
+  /** ISO weekdays (1 = Monday … 7 = Sunday) that are not business days: 0–6 distinct values, default `[6, 7]`. */
+  weekend?: number[];
+  /** Non-business dates, at most 10000. A holiday on a weekend day changes nothing. */
+  holidays?: Array<string | PlainDate>;
 }
 
 /** A value accepted where a {@link PlainDate} is expected: a `YYYY-MM-DD` / `YYYYMMDD` string,
@@ -560,6 +581,17 @@ interface PlainDate {
   diff_span(other: PlainDate | string, largest_unit?: "years" | "months" | "weeks" | "days"): Span;
   /** One component of {@link diff_span}`(other, unit)`: whole calendar `days` / `weeks` / `months` / `years` (an age: `today.diff_in(birthday, "years")`). */
   diff_in(other: PlainDate | string, unit: "years" | "months" | "weeks" | "days"): number;
+  /** `true` when this date is neither a weekend day nor a holiday of `cal` (default: Sat/Sun weekend, no holidays). */
+  is_business_day(cal?: BusinessCalendar): boolean;
+  /**
+   * The date `n` business days of `cal` away (negative `n` goes backward). Starting on a weekend or
+   * holiday steps to the next (or previous) business day in the direction of `n`; `n = 0` returns
+   * this date unchanged, even on a weekend. `n` must be an integer with `|n| <= 100000`.
+   * @example $std.datetime.date("2026-07-09").add_business_days(1, { weekend: [5, 6] }).iso(); // "2026-07-12"
+   */
+  add_business_days(n: number, cal?: BusinessCalendar): PlainDate;
+  /** Business days of `cal` in the half-open range `[min, max)` of the two dates (like numpy `busday_count`); negative when `other` is earlier. Throws for a {@link DateTime}. */
+  business_days_between(other: PlainDate | string, cal?: BusinessCalendar): number;
   /** Three-way compare with a date or date string: `-1`, `0` or `1`. Throws for a {@link DateTime}. */
   cmp(other: PlainDate | string): number;
   eq(other: PlainDate | string): boolean;

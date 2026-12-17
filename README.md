@@ -361,7 +361,7 @@ function handler(ctx) {
 
   // calendar arithmetic (months/years clamp end-of-month: Jan 31 + 1mo → Feb 28/29)
   var due = d.add({ months: 1 }).end_of("month");   // period boundaries: start_of/end_of
-  d.add_business_days(3);                            // weekend-aware (no holiday calendar)
+  d.add_business_days(3, { holidays: ["2026-12-25"] }); // your weekend + holidays (default Sat/Sun)
   d.diff(due);                                       // { total_ms, total_seconds, days, hours, ... }
 
   // timezone-correct: "end of month in the customer's timezone"

@@ -172,31 +172,28 @@
     return new DateTime(call("end_of", payloadFor(this, { unit: unit })), this.zone);
   };
 
-  // ---- weekend-aware business days (no holiday calendar) ---------------
+  // ---- business days (caller-supplied calendar; the math is in Rust) ----
+  // `is_weekend` is about the Sat/Sun weekend only, never a calendar.
   DateTime.prototype.is_weekend = function () {
     var wd = partsOf(this).weekday;
     return wd === 6 || wd === 7; // Saturday or Sunday
   };
-  DateTime.prototype.is_business_day = function () { return !this.is_weekend(); };
-  var MAX_BUSINESS_DAYS = 100000; // must equal the Rust cap
-  DateTime.prototype.add_business_days = function (n) {
-    if (typeof n !== "number" || !Number.isInteger(n)) {
-      throw new Error("add_business_days: n must be an integer");
-    }
-    if (Math.abs(n) > MAX_BUSINESS_DAYS) {
-      throw new Error("add_business_days: |n| exceeds " + MAX_BUSINESS_DAYS);
-    }
-    var step = n < 0 ? -1 : 1;
-    var remaining = Math.abs(n);
-    // Walk ISO weekdays in plain JS (no bridge call per day), then move the calendar date once.
-    var wd = partsOf(this).weekday;
-    var days = 0;
-    while (remaining > 0) {
-      days += step;
-      wd = ((wd - 1 + step + 7) % 7) + 1;
-      if (wd < 6) remaining--;
-    }
-    return days === 0 ? this : this.add({ days: days });
+  // A DateTime takes its calendar date in the view zone, asks the PlainDate methods, and moves by
+  // the day delta with one `add({days})`, so the wall-clock time is kept (a DST gap moves forward).
+  DateTime.prototype.is_business_day = function (cal) { return this.to_date().is_business_day(cal); };
+  DateTime.prototype.add_business_days = function (n, cal) {
+    var from = this.to_date();
+    var to = from.add_business_days(n, cal);
+    if (to === from) return this; // n = 0: the receiver unchanged, even on a weekend
+    return this.add({ days: to.diff_in(from, "days") });
+  };
+  // Both operands map to dates in this value's view zone.
+  DateTime.prototype.business_days_between = function (other, cal) {
+    var method = "business_days_between";
+    var p = { ms: msOf(other, method) };
+    if (this.zone !== undefined) p.zone = this.zone;
+    var otherDate = new PlainDate(callDate(method, "of_instant", p));
+    return this.to_date().business_days_between(otherDate, cal);
   };
 
   // ---- comparison (never reads the ambient clock) ----------------------
@@ -368,6 +365,69 @@
       throw new Error("diff_in: unknown unit '" + String(unit) + "'");
     }
     return dateSpan(this, other, unit, "diff_in")[unit];
+  };
+
+  // ---- business days on a date (Rust `business` domain) ----------------
+  // A calendar is `{weekend?, holidays?}`, validated and applied in Rust (one call per method).
+  // MAX_BUSINESS_DAYS is only a pre-check mirroring the Rust cap; tests tie the two together.
+  var MAX_BUSINESS_DAYS = 100000;
+  var CALENDAR_KEYS = ["weekend", "holidays"];
+  function checkBusinessN(n) {
+    if (typeof n !== "number" || !Number.isInteger(n)) {
+      throw new Error("add_business_days: n must be an integer");
+    }
+    if (Math.abs(n) > MAX_BUSINESS_DAYS) {
+      throw new Error("add_business_days: |n| exceeds " + MAX_BUSINESS_DAYS);
+    }
+  }
+  // Adds the calendar to `payload`; a PlainDate holiday is sent as its canonical string. A missing
+  // (or null) calendar means Sat/Sun and no holidays; an unknown key throws instead of being ignored.
+  function withCalendar(payload, cal, method) {
+    if (cal === undefined || cal === null) return payload;
+    if (typeof cal !== "object" || Array.isArray(cal)) {
+      throw new Error(method + ": calendar must be an object");
+    }
+    var keys = Object.keys(cal);
+    for (var i = 0; i < keys.length; i++) {
+      if (CALENDAR_KEYS.indexOf(keys[i]) < 0) {
+        throw new Error(method + ": unknown calendar key '" + keys[i] + "'");
+      }
+    }
+    if (cal.weekend !== undefined) payload.weekend = cal.weekend;
+    if (cal.holidays !== undefined) {
+      payload.holidays = Array.isArray(cal.holidays)
+        ? cal.holidays.map(function (h) { return isPlainDate(h) ? h.d : h; })
+        : cal.holidays;
+    }
+    return payload;
+  }
+  // Rust messages already lead with `add_business_days:` or `business calendar:`; any other
+  // message gets the calling method's name in front.
+  function callBusiness(method, op, payload) {
+    var res = JSON.parse(__sys("business", op, JSON.stringify(payload)));
+    if (res && res.error) {
+      var msg = String(res.error);
+      var own = msg.indexOf(method + ":") === 0 || msg.indexOf("business calendar:") === 0 ||
+        msg.indexOf("add_business_days:") === 0;
+      throw new Error(own ? msg : method + ": " + msg);
+    }
+    return res.v;
+  }
+  PlainDate.prototype.add_business_days = function (n, cal) {
+    checkBusinessN(n);
+    var method = "add_business_days";
+    var d = callBusiness(method, "add", withCalendar({ d: this.d, n: n }, cal, method));
+    return d === this.d ? this : new PlainDate(d);
+  };
+  PlainDate.prototype.is_business_day = function (cal) {
+    var method = "is_business_day";
+    return callBusiness(method, "is", withCalendar({ d: this.d }, cal, method));
+  };
+  // Business days in the half-open range [min, max), negative when `other` is before this date.
+  PlainDate.prototype.business_days_between = function (other, cal) {
+    var method = "business_days_between";
+    var b = dateOf(other, method);
+    return callBusiness(method, "count", withCalendar({ a: this.d, b: b }, cal, method));
   };
 
   // Midnight (or `time`, "HH:mm[:ss]") on this date in `zone` (else UTC). A DST gap moves forward;

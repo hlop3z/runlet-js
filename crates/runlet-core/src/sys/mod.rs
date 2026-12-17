@@ -55,10 +55,12 @@ use uuid::Uuid;
 
 use crate::sandbox;
 
+mod business;
 mod date;
 mod datetime;
 mod duration;
 
+use business::business_dispatch;
 use date::date_dispatch;
 use datetime::datetime_dispatch;
 use duration::duration_dispatch;
@@ -200,6 +202,7 @@ fn dispatch(domain: &str, op: &str, payload: &str, secrets: &SecretStore) -> Res
     let parsed: Value =
         serde_json::from_str(payload).map_err(|err| format!("invalid payload: {err}"))?;
     match domain {
+        "business" => business_dispatch(op, &parsed),
         "crypto" => crypto_dispatch(op, &parsed, secrets),
         "date" => date_dispatch(op, &parsed),
         "datetime" => datetime_dispatch(op, &parsed),
