@@ -405,9 +405,14 @@ re-proposes them without knowing why they went.
   the distroless image has no zoneinfo, and results must not depend on the host's tzdata. A UTC
   instant plus a zoned view (Luxon `setZone`-style) was chosen over a zone argument on every op.
   `$sys.date` was removed hard. Originally `chrono` + `chrono-tz`; replaced 2026-12-16 after both
-  were declared unmaintained (RUSTSEC-2026-0543 / -0555). `parse` stays strict RFC 3339 (checked
-  before jiff's wider Temporal grammar). Accepted deltas from chrono: range is years -9999..=9999,
-  a `:60` leap second clamps to `:59`, and zone names match case-insensitively.
+  were declared unmaintained (RUSTSEC-2026-0543 / -0555). `parse` stays strict RFC 3339: a
+  character-class shape gate (it can only reject, never produce a value) runs before jiff's wider
+  Temporal parser, which does all value parsing/validation. Instants are UTC `civil::DateTime`s
+  offset from the epoch — not jiff `Timestamp`s, which stop ~2h short of `9999-12-31T23:59:59.999Z`,
+  the enterprise "no end date" sentinel that must work. Zone names are case-sensitive (the name
+  flows into outputs; Java/Python consumers reject mis-cased names) with a "did you mean" hint.
+  Accepted deltas from chrono: years beyond 9999 are out of range, and a `:60` leap second clamps
+  to `:59` (as `java.time` and Temporal do).
 - **Template:** Adopt `minijinja`. **Why:** escaping and control flow are correctness-critical.
   `tera` was rejected (heavier, no lenient-undefined toggle) and so was building our own. Two
   explicit escaping modes, because escaping is a security decision.

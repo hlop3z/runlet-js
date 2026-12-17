@@ -49,6 +49,12 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace
 
+      # The capability-free core build: runlet-core's engine test modules gated on
+      # `not(feature = "http")` (datetime, money, template, egress, bytecode, std namespace, ...)
+      # compile only here, so without this step they never run in CI.
+      - name: Unit tests (core, no default features)
+        run: cargo test -p runlet-core --no-default-features
+
   supply-chain:
     name: audit + deny + vet
     runs-on: ubuntu-latest
