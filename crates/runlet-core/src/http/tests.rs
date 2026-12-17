@@ -1,6 +1,7 @@
 //! Host-allowlist wildcard gating, the explicit scheme allowlist, and the alt-encoding
 //! canonicalization the guard inherits from the `url` crate (pinned by our own tests).
 
+use super::transport::check_private_target;
 use super::{is_host_allowed, is_local_bypass, is_scheme_allowed, validate_url};
 use crate::ssrf::block_private_ip;
 
@@ -67,12 +68,17 @@ fn hostport_allowlist_is_port_specific() {
 #[test]
 fn named_local_target_bypasses_private_block() {
     let listed = allow("localhost:8000");
+    // Core guard (scheme + allowed_hosts) then the real transport's private-IP check.
+    let guard = |url: &str| {
+        let (host, port) = validate_url(url, &listed, false)?;
+        check_private_target(&host, port, &listed, false)
+    };
     assert!(
-        validate_url("http://localhost:8000/health", &listed, false, false).is_ok(),
+        guard("http://localhost:8000/health").is_ok(),
         "the named local target is reachable with debug off"
     );
     assert!(
-        validate_url("http://localhost:9999/health", &listed, false, false).is_err(),
+        guard("http://localhost:9999/health").is_err(),
         "an un-named local port is still blocked by the private-IP guard"
     );
 }
@@ -92,11 +98,11 @@ fn scheme_allowlist_permits_only_http() {
 #[test]
 fn validate_url_rejects_non_http_scheme() {
     assert!(
-        validate_url("file:///etc/passwd", &allow("*"), true, true).is_err(),
+        validate_url("file:///etc/passwd", &allow("*"), true).is_err(),
         "file:// is refused up front"
     );
     assert!(
-        validate_url("gopher://evil.example/", &allow("evil.example"), true, true).is_err(),
+        validate_url("gopher://evil.example/", &allow("evil.example"), true).is_err(),
         "gopher:// is refused up front"
     );
 }

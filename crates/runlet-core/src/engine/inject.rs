@@ -382,6 +382,12 @@ pub(super) fn inject_apis(
         return Ok(());
     }
     if !params.allowed_hosts.is_empty() {
+        let transport = http::ReqwestTransport::new(
+            params.allowed_hosts,
+            params.allow_private_targets,
+            params.wildcard_hosts_allowed,
+        )
+        .map_err(EngineError::internal)?;
         *http_collector = Some(
             http::inject_http(
                 qctx,
@@ -389,6 +395,7 @@ pub(super) fn inject_apis(
                 params.max_ops,
                 params.allow_private_targets,
                 params.wildcard_hosts_allowed,
+                Arc::new(transport),
             )
             .map_err(EngineError::internal)?,
         );
