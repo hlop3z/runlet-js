@@ -69,6 +69,7 @@ fn run_data_with(script: &str, profile: Profile, transport: Option<Stub>) -> ser
         registry: None,
         enabled_io: &[],
         default_currency: None,
+        currency_table: None,
         max_ops: 8,
         max_emit_kind_len: 64,
         log_level: super::LogLevel::Info,

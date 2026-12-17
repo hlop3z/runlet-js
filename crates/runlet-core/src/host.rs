@@ -18,6 +18,7 @@ use std::sync::Arc;
 use crate::bytecode::BytecodeCacheStats;
 use crate::capability::{CapabilityDef, CapabilityRegistry, RegistryError};
 use crate::config::EngineConfig;
+use crate::currency::CurrencyTable;
 use crate::engine::{
     self, Effect, EngineError, ExecOutcome, ExecParams, LogEntry, LogLevel, Profile,
 };
@@ -46,16 +47,21 @@ pub struct LogicHost {
     /// The composed capability set (the mux routing table + the JS wrappers to inject). Empty
     /// for a host built via [`LogicHost::new`]; populated by [`LogicHost::builder`].
     capabilities: CapabilityRegistry,
+    /// The operator's resolved currency table as JSON, serialized once at build; `None` = the
+    /// compiled-in defaults.
+    currency_table: Option<Arc<str>>,
 }
 
 /// Engine-level settings for a [`LogicHost`] (grouped so `new` stays within the
 /// argument-count limit).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct HostSettings {
     /// Engine sandbox limits.
     pub limits: EngineConfig,
     /// Relax the SSRF private-IP block (`http`) — local-dev only.
     pub allow_private_targets: bool,
+    /// The operator's resolved currency table; `None` = the built-in ISO 4217 defaults.
+    pub currencies: Option<CurrencyTable>,
 }
 
 /// Where a script's source comes from.
@@ -289,6 +295,11 @@ impl ResolvedSource<'_> {
     }
 }
 
+/// Serializes a resolved table once, for lending to every request.
+fn table_json(table: &CurrencyTable) -> Arc<str> {
+    Arc::from(table.to_json())
+}
+
 impl LogicHost {
     /// Builds a host from a runtime pool, the script registry, and the engine [`HostSettings`],
     /// with **no** registered capabilities (the deterministic / `http`-only host). To
@@ -301,6 +312,7 @@ impl LogicHost {
             allow_private_targets: settings.allow_private_targets,
             registry,
             capabilities: CapabilityRegistry::default(),
+            currency_table: settings.currencies.map(|table| table_json(&table)),
         }
     }
 
@@ -419,6 +431,7 @@ impl LogicHost {
                 registry: Some(&self.capabilities),
                 enabled_io: inv.caps.io,
                 default_currency: inv.default_currency,
+                currency_table: self.currency_table.as_deref(),
                 max_ops: self.limits.max_ops,
                 max_emit_kind_len: self.limits.max_emit_kind_len,
                 // The per-request override (D6/OQ2) else the host's configured floor.
@@ -510,6 +523,7 @@ impl LogicHostBuilder {
             allow_private_targets: self.settings.allow_private_targets,
             registry: self.registry,
             capabilities,
+            currency_table: self.settings.currencies.as_ref().map(table_json),
         })
     }
 }

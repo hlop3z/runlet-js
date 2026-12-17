@@ -26,6 +26,7 @@ fn host() -> LogicHost {
     let settings = HostSettings {
         limits: config,
         allow_private_targets: false,
+        currencies: None,
     };
     LogicHost::new(pool, Arc::new(ScriptRegistry::default()), settings)
 }

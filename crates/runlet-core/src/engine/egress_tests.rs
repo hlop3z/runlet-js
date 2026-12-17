@@ -101,6 +101,7 @@ fn params<'a>(
         registry: reg.registry,
         enabled_io: reg.enabled,
         default_currency: None,
+        currency_table: None,
         max_ops: 8,
         max_emit_kind_len: 64,
         log_level: super::LogLevel::Info,

@@ -5,6 +5,15 @@ use std::time::Duration;
 /// Runs `script` and returns the success `data`/`error` envelope JSON. `default_currency` seeds
 /// the construction cascade fallback (the resolved `config.currency` else operator default).
 fn run_script(script: &str, default_currency: Option<&str>) -> String {
+    run_script_with_table(script, default_currency, None)
+}
+
+/// As [`run_script`], with the operator's resolved currency table (`{code: exponent}` JSON).
+fn run_script_with_table(
+    script: &str,
+    default_currency: Option<&str>,
+    currency_table: Option<&str>,
+) -> String {
     let runtime = Runtime::new().unwrap_or_else(|_err| unreachable!());
     let params = ExecParams {
         runtime: &runtime,
@@ -19,6 +28,7 @@ fn run_script(script: &str, default_currency: Option<&str>) -> String {
         registry: None,
         enabled_io: &[],
         default_currency,
+        currency_table,
         max_ops: 4096,
         max_emit_kind_len: 64,
         log_level: super::LogLevel::Info,
@@ -389,4 +399,35 @@ fn money_retired_codes_throw() {
         None,
     );
     assert!(out.contains("\"s\":\"1.00\""), "{out}");
+}
+
+/// An operator-configured table replaces the compiled-in defaults inside the sandbox; with none
+/// configured the defaults apply.
+#[test]
+fn money_uses_configured_table() {
+    let table = Some(r#"{"USD":2,"XTS":3}"#);
+    let out = run_script_with_table(
+        "function handler() { return json({ x: $(1, 'XTS').to_string() }); }",
+        None,
+        table,
+    );
+    assert!(out.contains("\"x\":\"1.000\""), "custom exponent: {out}");
+    let out = run_script_with_table(
+        "function handler() { return json({ x: $(1, 'EUR').to_string() }); }",
+        None,
+        table,
+    );
+    assert!(
+        out.contains("unknown currency: EUR"),
+        "EUR not in table: {out}"
+    );
+    let out = run_script_with_table(
+        "function handler() { return json({ x: $(1, 'EUR').to_string() }); }",
+        None,
+        None,
+    );
+    assert!(
+        !out.contains("unknown currency"),
+        "defaults allow EUR: {out}"
+    );
 }

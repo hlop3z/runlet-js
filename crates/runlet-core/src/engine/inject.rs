@@ -234,6 +234,9 @@ pub(super) fn inject_lazy_std(
     decimal::register_native(qctx)?;
     qctx.globals()
         .set("__default_currency", params.default_currency.unwrap_or(""))?;
+    if let Some(table) = params.currency_table {
+        qctx.globals().set("__currency_table", table)?;
+    }
     sys::register_native(qctx, params.sys_config)?;
     template::register_native(qctx)?;
 

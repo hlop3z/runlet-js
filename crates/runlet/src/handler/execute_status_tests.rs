@@ -37,6 +37,7 @@ fn state() -> AppState {
         HostSettings {
             limits: engine,
             allow_private_targets: false,
+            currencies: None,
         },
     );
     AppState {

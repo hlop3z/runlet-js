@@ -147,6 +147,7 @@ fn build_host() -> Result<LogicHost, Box<dyn Error + Send + Sync>> {
     let settings = HostSettings {
         limits: config,
         allow_private_targets: false,
+        currencies: None,
     };
 
     let kv = CapabilityDef::new("kv", KV_WRAPPER_JS, KV_TYPES_DTS, Trust::OperatorSupplied)
