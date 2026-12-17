@@ -50,7 +50,8 @@ after `$19.99` (a plain `"100.00"` string would sort _before_ it), and a `dateti
 time order.
 
 Mixed types never sort: a column holding both a date and a `datetime` (or a number and a string)
-throws `sort: cannot order values of different types`. Empty (`null`) values still sort first.
+throws `sort: cannot order values of different types`. So does a decimal or money value next to a
+plain number: convert the column to one kind first (e.g. all `$std.decimal`). Empty (`null`) values still sort first.
 
 ### Grab one column: `column`
 

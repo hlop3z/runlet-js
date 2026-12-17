@@ -246,10 +246,28 @@ A gateway in front owns identity, authz, quota, billing and log routing.
   ISO 4217 minor unit, never author-chosen. Arithmetic requires the same currency, with no
   implicit FX and no money×money. `allocate`/`split` use the largest-remainder method, sum
   exactly and break ties deterministically. Serializes as `{amount, currency, minor_units}`.
+  `convert(to, rate, mode?)` is the only cross-currency step: the caller supplies the rate
+  (1 unit of this = `rate` units of `to`, > 0, string for exactness), the result rounds to `to`'s
+  minor unit with `mode` (default `half_up`), and converting to the same currency throws. No FX
+  data ships.
 - **datetime:** immutable UTC instants with an optional zoned view (`in_zone`). Month shifts
   clamp to the end of the month. `now()` is removed under `Deterministic`. Ambiguous locale
-  strings throw. Business days count Sat/Sun only (no holidays). Format tokens are numeric and
-  locale-neutral.
+  strings throw. Format tokens are numeric and locale-neutral.
+  - **PlainDate** (`$std.datetime.date`): a calendar day, canonical `YYYY-MM-DD`, years 0000-9999,
+    no time and no zone. It never mixes implicitly with a datetime: comparing/diffing the two
+    throws `<method>: cannot mix a date and a datetime`; convert with `to_date(zone?)` /
+    `to_datetime(zone?, time?)`. A string with a time, or an object key other than
+    `year`/`month`/`day`, throws.
+  - **add/sub** take a plain object or an ISO 8601 duration string (`"P1Y2M"`, `"PT1.5H"`).
+    Calendar units must be integers, clock units finite numbers totalling whole ms; anything
+    lossy (fractional days, sub-ms, coercible strings, NaN) throws. A date refuses clock units.
+  - **diff_span** (both types) is a calendar difference on the **receiver's** calendar whose
+    `iso` round-trips: `other.in_zone(this.zone).add(span.iso)` equals `this` (see the ADR).
+  - **Business days** take a caller-supplied calendar `{weekend?, holidays?}` (default Sat/Sun,
+    no holidays), computed in Rust. Caps: `|n| <= 100000`, at most 10000 holidays, weekend 0-6
+    distinct ISO weekdays. On a datetime the date is taken in the view zone and the wall clock
+    kept; `business_days_between` takes a date or date-only string as that date directly.
+    **No holiday, weekend or FX data ships, ever.**
 - **text:** an immutable string wrapper with Python names over native JS semantics (UTF-16).
   Padding has an output-size cap. `slugify`, `mask`, `redact` and `truncate` are deterministic
   and locale-independent.
@@ -426,6 +444,16 @@ re-proposes them without knowing why they went.
   exactly (Temporal's rule). Zone names are case-sensitive (they flow into outputs; Java/Python
   reject mis-cased names) with a "did you mean" hint. A `:60` leap second reads as `:59` (as
   `java.time` and Temporal do).
+  **PlainDate is a separate type** (ISO 8601 calendar date, Temporal `PlainDate`, SQL `DATE`).
+  **Why:** due dates, holidays, birthdays and value dates are days, not instants; modelling them
+  as UTC midnight puts them on the wrong day west of UTC and silently truncates times. Keeping
+  `parse("2026-07-10")` = UTC midnight (RFC 3339, documented) and adding a distinct type that
+  never mixes implicitly makes the zone choice explicit (`to_date(zone)`).
+  **Holiday/weekend data is refused.** **Why:** holiday calendars are political, regional and
+  change yearly (proclaimed, moved, observed-on-Monday rules); shipping them would make results
+  depend on runlet's release instead of the caller's data, and fail the decades-stable filter.
+  Callers pass `{weekend, holidays}`; runlet only computes, with hard caps so a calendar can't
+  become a DoS. The same rule refuses FX rates (`convert` takes the rate).
 - **Template:** Adopt `minijinja`. **Why:** escaping and control flow are correctness-critical.
   `tera` was rejected (heavier, no lenient-undefined toggle) and so was building our own. Two
   explicit escaping modes, because escaping is a security decision.

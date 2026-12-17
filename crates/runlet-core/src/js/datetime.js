@@ -35,6 +35,9 @@
     return self._parts;
   }
 
+  // A date is a calendar day, a datetime an instant: mixing them throws, in both directions.
+  var MIXED = "cannot mix a date and a datetime";
+
   // Epoch millis of another operand: a datetime value, an integer epoch-millis number, or a date
   // string (parsed, never coerced). Anything else throws rather than silently becoming NaN.
   // `method` is the calling method's name; every error starts with it.
@@ -47,7 +50,7 @@
         throw new Error(text.indexOf(method + ":") === 0 ? text : method + ": " + text);
       }
     }
-    if (other instanceof PlainDate) throw new Error("cannot compare a datetime with a date");
+    if (other instanceof PlainDate) throw new Error(method + ": " + MIXED);
     throw new Error(method + ": expected a datetime, epoch ms or date string");
   }
 
@@ -61,11 +64,29 @@
     }
   }
   // A delta is a plain object of units (or, handled earlier, a duration string); anything else
-  // (a number, boolean, null, array, or nothing) throws instead of silently shifting by zero.
+  // (a number, boolean, null, array, Date, Map, a date/datetime value, or nothing) throws instead
+  // of silently shifting by zero.
   function checkDelta(delta, method) {
-    if (delta === null || typeof delta !== "object" || Array.isArray(delta)) {
-      throw new Error(method + ": delta must be an object or ISO 8601 duration string");
+    var proto = delta !== null && typeof delta === "object" ? Object.getPrototypeOf(delta) : 0;
+    if (proto !== Object.prototype && proto !== null) {
+      throw new Error(method + ": delta must be a plain object or ISO 8601 duration string");
     }
+  }
+  // Calendar units (years, months, weeks, days) are whole: each present value must be a safe
+  // integer — never coerced ('1' + 2), truncated (1.5) or dropped (NaN, null). Shared by both types.
+  var CALENDAR_UNITS = ["years", "months", "weeks", "days"];
+  function checkCalendarUnits(delta, method) {
+    for (var i = 0; i < CALENDAR_UNITS.length; i++) {
+      var v = delta[CALENDAR_UNITS[i]];
+      if (v !== undefined && !Number.isSafeInteger(v)) {
+        throw new Error(method + ": " + CALENDAR_UNITS[i] + " must be an integer");
+      }
+    }
+  }
+  // A summed delta component must itself stay a safe integer before it crosses the bridge.
+  function checkSum(n, method) {
+    if (!Number.isSafeInteger(n)) throw new Error(method + ": duration out of range");
+    return n;
   }
   function checkPattern(pattern) {
     if (typeof pattern !== "string") throw new Error("format: pattern must be a string");
@@ -83,11 +104,27 @@
     var x = delta || {};
     return (x.weeks || 0) * 7 + (x.days || 0);
   }
-  // Clock units summed to exact milliseconds.
-  function fixedMs(delta) {
-    var x = delta || {};
-    var hours = x.hours || 0, minutes = x.minutes || 0, seconds = x.seconds || 0, ms = x.ms || 0;
-    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms;
+  // Clock units summed to exact milliseconds. Each present value must be a finite number
+  // (fractions allowed: 1.5 hours is 90 minutes) that is a whole number of milliseconds — a
+  // sub-ms remainder throws rather than being rounded away.
+  var CLOCK_MS = [["hours", 3600000], ["minutes", 60000], ["seconds", 1000], ["ms", 1]];
+  function fixedMs(delta, method) {
+    var total = 0;
+    for (var i = 0; i < CLOCK_MS.length; i++) {
+      var v = delta[CLOCK_MS[i][0]];
+      if (v === undefined) continue;
+      if (typeof v !== "number" || !isFinite(v)) {
+        throw new Error(method + ": " + CLOCK_MS[i][0] + " must be a number");
+      }
+      // `v * m` carries float noise (1.1 h → 3960000.0000000005 ms); round, then dividing back to
+      // exactly `v` proves `v` is a whole number of ms ({ms: 0.5} → 0 / 1 !== 0.5 throws).
+      var m = CLOCK_MS[i][1];
+      var r = Math.round(v * m);
+      if (!isFinite(r)) throw new Error(method + ": duration out of range");
+      if (r / m !== v) throw new Error(method + ": duration finer than milliseconds");
+      total += r;
+    }
+    return checkSum(total, method);
   }
   // An ISO 8601 duration string ("P1Y2M3W4DT5H6M7.5S", leading "-") → {months, days, fixed_ms},
   // parsed by the Rust `duration` domain. Errors lead with the calling method's name.
@@ -106,11 +143,17 @@
     } else {
       checkDelta(delta, method);
       checkUnits(delta, DATETIME_UNITS, method);
+      checkCalendarUnits(delta, method);
       p = payloadFor(self, {
-        months: sign * monthsOf(delta), days: sign * daysOf(delta), fixed_ms: sign * fixedMs(delta),
+        months: sign * checkSum(monthsOf(delta), method),
+        days: sign * checkSum(daysOf(delta), method),
+        fixed_ms: sign * fixedMs(delta, method),
       });
     }
-    return new DateTime(call("add", p), self.zone);
+    try { return new DateTime(call("add", p), self.zone); } catch (e) {
+      var text = String(e.message);
+      throw new Error(text.indexOf(method + ":") === 0 ? text : method + ": " + text);
+    }
   }
   DateTime.prototype.add = function (delta) { return shifted(this, delta, 1, "add"); };
   DateTime.prototype.sub = function (delta) { return shifted(this, delta, -1, "sub"); };
@@ -187,12 +230,22 @@
     if (to === from) return this; // n = 0: the receiver unchanged, even on a weekend
     return this.add({ days: to.diff_in(from, "days") });
   };
-  // Both operands map to dates in this value's view zone.
+  // The receiver maps to its date in its view zone. `other` that already is a calendar date — a
+  // PlainDate or a date-only string ("YYYY-MM-DD" / "YYYYMMDD") — is used as that date directly:
+  // read as an instant it would be UTC midnight, the day before west of UTC. A datetime, epoch ms
+  // or date-time string maps to its date in the receiver's view zone.
   DateTime.prototype.business_days_between = function (other, cal) {
     var method = "business_days_between";
-    var p = { ms: msOf(other, method) };
-    if (this.zone !== undefined) p.zone = this.zone;
-    var otherDate = new PlainDate(callDate(method, "of_instant", p));
+    var otherDate = isPlainDate(other) ? other : undefined;
+    if (otherDate === undefined && typeof other === "string") {
+      var res = JSON.parse(__sys("date", "parse", JSON.stringify({ input: other })));
+      if (res && !res.error) otherDate = new PlainDate(res.v);
+    }
+    if (otherDate === undefined) {
+      var p = { ms: msOf(other, method) };
+      if (this.zone !== undefined) p.zone = this.zone;
+      otherDate = new PlainDate(callDate(method, "of_instant", p));
+    }
     return this.to_date().business_days_between(otherDate, cal);
   };
 
@@ -260,7 +313,7 @@
       // Rust messages say "date: …"; outside the date constructor the caller's method leads.
       if (method !== "date" && msg.indexOf("date:") === 0) msg = method + msg.slice("date".length);
       var own = msg.indexOf(method + ":") === 0 || msg.indexOf("format:") === 0 ||
-        msg.indexOf("cannot compare") === 0 || msg.indexOf("date:") === 0;
+        msg.indexOf("date:") === 0;
       throw new Error(own ? msg : method + ": " + msg);
     }
     return res.v;
@@ -276,7 +329,7 @@
   // refused, never truncated.
   function dateOf(x, method) {
     if (isPlainDate(x)) return x.d;
-    if (isDateTime(x)) throw new Error("cannot compare a date with a datetime");
+    if (isDateTime(x)) throw new Error(method + ": " + MIXED);
     if (typeof x === "string") return callDate(method, "parse", { input: x });
     throw new Error(method + ": expected a date or date string");
   }
@@ -303,16 +356,11 @@
     for (i = 0; i < DATE_CLOCK_KEYS.length; i++) {
       if (x[DATE_CLOCK_KEYS[i]] !== undefined) throw new Error(method + ": a date has no time units");
     }
-    var keys = ["years", "months", "weeks", "days"];
-    checkUnits(x, keys, method);
-    for (i = 0; i < keys.length; i++) {
-      var v = x[keys[i]];
-      if (v !== undefined && !Number.isSafeInteger(v)) {
-        throw new Error(method + ": " + keys[i] + " must be an integer");
-      }
-    }
+    checkUnits(x, CALENDAR_UNITS, method);
+    checkCalendarUnits(x, method);
     return new PlainDate(callDate(method, "add", {
-      d: self.d, months: sign * monthsOf(x), days: sign * daysOf(x),
+      d: self.d, months: sign * checkSum(monthsOf(x), method),
+      days: sign * checkSum(daysOf(x), method),
     }));
   }
   PlainDate.prototype.add = function (delta) { return dateShifted(this, delta, 1, "add"); };
@@ -359,9 +407,8 @@
   PlainDate.prototype.diff_span = function (other, largest_unit) {
     return dateSpan(this, other, largest_unit === undefined ? "days" : largest_unit, "diff_span");
   };
-  var DATE_DIFF_UNITS = ["years", "months", "weeks", "days"];
   PlainDate.prototype.diff_in = function (other, unit) {
-    if (DATE_DIFF_UNITS.indexOf(unit) < 0) {
+    if (CALENDAR_UNITS.indexOf(unit) < 0) {
       throw new Error("diff_in: unknown unit '" + String(unit) + "'");
     }
     return dateSpan(this, other, unit, "diff_in")[unit];

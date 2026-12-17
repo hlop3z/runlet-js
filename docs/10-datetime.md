@@ -146,8 +146,18 @@ Rejected with an `add:` / `sub:` error (never rounded):
 - a value too large to represent;
 - a time part on a `date` (`"PT1H"` throws `a date has no time units`).
 
-An argument that is neither an object nor a string (`add(5)`, `add(null)`, `add()`) throws
-`add: delta must be an object or ISO 8601 duration string`.
+An argument that is neither a plain object nor a string (`add(5)`, `add(null)`, `add()`, a
+`date`, a JS `Date`, a `Map`) throws
+`add: delta must be a plain object or ISO 8601 duration string`.
+
+Object values are checked the same way, never coerced (both types):
+
+- `years`, `months`, `weeks`, `days` must be integers: `add({ days: 1.5 })`, `add({ days: "2" })`,
+  `add({ days: NaN })`, `add({ days: null })` throw `add: days must be an integer`;
+- `hours`, `minutes`, `seconds`, `ms` must be finite numbers (`add: hours must be a number`);
+  fractions are fine (`{ hours: 1.5 }` is 90 minutes) as long as the total is whole milliseconds,
+  else `add: duration finer than milliseconds` (`{ ms: 0.5 }`);
+- a total too large to represent throws `add: duration out of range`.
 
 ### Snap to the start or end of a period
 
@@ -191,7 +201,11 @@ The same three methods work on a date and on a `datetime`:
 - On a `datetime` the calendar date is taken in its **view zone** (`in_zone`), and the
   **wall-clock time is kept**: 11:00 on Friday + 1 business day is 11:00 on the next business
   day. If that time does not exist (a DST gap), it moves forward, as `add({ days })` does.
-  `business_days_between` takes both dates in this value's view zone.
+  `business_days_between` takes this value's date in its view zone. Its `other` may be a date
+  or a date-only string (`"2026-07-17"`), used as that calendar date as-is; a `datetime`, epoch
+  ms or date-time string is mapped to its date in this value's view zone. So
+  `D.parse("2026-07-10T15:00:00Z").in_zone("America/New_York").business_days_between("2026-07-17")`
+  is `5`, the same as with `D.date("2026-07-17")`.
 - Starting on a weekend or a holiday steps to the next business day when `n > 0` and to the
   previous one when `n < 0`: Saturday + 1 is Monday, Saturday − 1 is Friday.
 - `add_business_days(0)` returns the value **unchanged**, even on a weekend.
@@ -233,7 +247,9 @@ D.parse("2026-07-10T13:00:00Z").diff_span("2026-07-08T00:00:00Z").iso; // "P2DT1
 - `largest_unit` is `years|months|weeks|days|hours|minutes|seconds|ms` (default `days`); the
   smallest unit is always the millisecond. Any other unit throws `diff_span: unknown unit '…'`.
 - Every field carries the sign. `iso` is the ISO 8601 duration: `"PT0S"` for zero, a leading `-`
-  when negative, milliseconds as a fraction of the seconds (`"PT1.5S"`).
+  when negative, milliseconds as a fraction of the seconds (`"PT1.5S"`). With `largest_unit`
+  `"weeks"` it can mix weeks and days (`"P1W2D"`): valid for Temporal and for runlet's own `add`,
+  but a strict ISO 8601:2004 parser accepts `W` only on its own.
 - **It round-trips on the same calendar:** adding `span.iso` to `other` **viewed in this value's
   zone** gives back exactly `this` (property-tested): `D.parse(other).in_zone(zone).add(span.iso)`,
   or plain `D.parse(other).add(span.iso)` when this value has no view. Only the receiver's zone
@@ -273,7 +289,7 @@ date("2026-03-09").diff_in("2026-03-08", "days"); // 1  (calendar days, no zone 
 
 A `date` has `diff_span(other, unit?)` with `years|months|weeks|days` and `diff_in(other, unit)`
 with the same units; a time unit throws `diff_span: unknown unit 'hours'`. Mixing a date and a
-`datetime` throws (`cannot compare a date with a datetime`).
+`datetime` throws (`diff_span: cannot mix a date and a datetime`).
 
 > 🚫 There's no "is it in the past?" helper on purpose — that would secretly read the clock.
 > Compare against `$std.datetime.now()` yourself when you mean "now".
@@ -320,11 +336,14 @@ json({ due: d }, null); // { "due": "2026-07-10" }
   `day_of_year`, `iso_week`, `days_in_month`) and `add`/`sub` with `years|months|weeks|days`.
   A time unit (`hours`, `minutes`, `seconds`, `ms`) throws: `add: a date has no time units`.
   Any other key (a typo like `day`) throws on both types: `add: unknown unit 'day'`.
+- `date({ year: 2026, month: 7, day: 10, hour: 13 })` throws `date: unknown field 'hour'`: an
+  object takes `year`, `month` and `day` only.
 - `date("2026-07-10T00:00:00Z")` throws. A string with a time or offset is not a date, and
   nothing is ever cut off silently. Leading/trailing spaces throw too.
 - `format` takes `YYYY YY MM DD`; `HH`, `mm`, `ss`, `SSS` throw.
-- Comparing a date with a `datetime` throws (`cannot compare a date with a datetime`), in both
-  directions.
+- Comparing a date with a `datetime` throws, in both directions, with the method's name first
+  (`eq: cannot mix a date and a datetime`). The one exception is `business_days_between` on a
+  `datetime`, which takes a date as its calendar date (see business days above).
 
 Convert on purpose, naming the zone, because one instant is different days in different places:
 

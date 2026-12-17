@@ -257,6 +257,13 @@ interface Money {
   /** Rounds to the currency's minor unit using `mode` (default `"half_up"`). */
   round(mode?: RoundingMode): Money;
   /**
+   * Converts to currency `to` at a caller-supplied `rate` (1 unit of this currency = `rate` units
+   * of `to`; runlet holds no FX rates), rounded to `to`'s minor unit using `mode` (default
+   * `"half_up"`). Pass the rate as a string for an exact value. Throws `convert: ...` if the rate
+   * is not a finite number greater than 0, `to` is this currency or unknown, or `mode` is unknown.
+   */
+  convert(to: CurrencyCode, rate: DecimalInput, mode?: RoundingMode): Money;
+  /**
    * Splits the amount by `weights` so the shares sum to the total **exactly** (largest-remainder /
    * Hamilton method; leftover minor units go to the largest remainders, ties by input order).
    * @example $("0.05", "USD").allocate([70, 30]);   // [0.04, 0.01]
@@ -371,7 +378,10 @@ interface DateTimeParts {
 /**
  * A shift for {@link DateTime.add} / {@link DateTime.sub}. `years`/`months` are calendar units
  * (end-of-month-clamped: Jan 31 + 1 month → Feb 28/29); the rest are fixed-length.
- * Any other key (a typo such as `day`) throws `add: unknown unit 'day'`.
+ * Any other key (a typo such as `day`) throws `add: unknown unit 'day'`. Calendar units must be
+ * integers (`add: days must be an integer`); clock units must be finite numbers summing to whole
+ * milliseconds (`add: hours must be a number`, `add: duration finer than milliseconds`). Only a
+ * plain object is a delta: a `Date`, `Map` or date/datetime value throws.
  */
 interface DateTimeDelta {
   years?: number;
@@ -469,8 +479,13 @@ interface DateTime {
    * unchanged, even on a weekend. `n` must be an integer with `|n| <= 100000`.
    */
   add_business_days(n: number, cal?: BusinessCalendar): DateTime;
-  /** Business days of `cal` in the half-open range `[min, max)` of the two dates, both taken in this value's view zone; negative when `other` is earlier. */
-  business_days_between(other: DateTimeInput, cal?: BusinessCalendar): number;
+  /**
+   * Business days of `cal` in the half-open range `[min, max)` of the two dates; negative when
+   * `other` is earlier. This value's date is taken in its view zone. A {@link PlainDate} or a
+   * date-only string (`"2026-07-17"` / `"20260717"`) is used as that calendar date directly; a
+   * datetime, epoch ms or date-time string is mapped to its date in this value's view zone.
+   */
+  business_days_between(other: DateTimeInput | PlainDate, cal?: BusinessCalendar): number;
   /** Compares by instant: `-1` if `this < other`, `0` if equal, `1` if greater. */
   cmp(other: DateTimeInput): number;
   /** `this === other` by instant. */
@@ -530,7 +545,8 @@ interface BusinessCalendar {
 }
 
 /** A value accepted where a {@link PlainDate} is expected: a `YYYY-MM-DD` / `YYYYMMDD` string,
- * `{ year, month, day }`, or a {@link PlainDate}. A string with a time or offset throws. */
+ * `{ year, month, day }`, or a {@link PlainDate}. A string with a time or offset throws, and so does
+ * any other object key (`date: unknown field 'hour'`). */
 type PlainDateInput = string | { year: number; month: number; day: number } | PlainDate;
 
 /** The period unit for {@link PlainDate.start_of} / {@link PlainDate.end_of}. Weeks start Monday (ISO). */
@@ -547,7 +563,7 @@ interface PlainDateDelta {
 /**
  * An immutable calendar day (year, month, day) with no time and no zone. A date is a calendar day,
  * a datetime is an instant: convert explicitly with {@link PlainDate.to_datetime} / {@link DateTime.to_date};
- * comparing the two throws. Years 0000–9999.
+ * comparing the two throws (`eq: cannot mix a date and a datetime`). Years 0000–9999.
  *
  * @example
  * const d = $std.datetime.date("2024-01-31").add({ months: 1 }); // 2024-02-29 (clamped)

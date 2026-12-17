@@ -483,6 +483,36 @@ fn deterministic_profile_removes_only_now() {
     assert!(out.contains("\"date\":\"function\""), "{out}");
     assert!(out.contains("\"toDate\":\"function\""), "{out}");
     assert!(out.contains("\"iso\":\"2026-07-11\""), "{out}");
+    // The calendar-precision APIs read no clock, so they all work under the deterministic profile.
+    let out = run_profiled(
+        "function handler() { \
+           const D = $std.datetime; const t = D.parse('2026-07-10T15:00:00Z'); \
+           const ny = t.in_zone('America/New_York'); const cal = { holidays: ['2026-07-13'] }; \
+           return json({ \
+             dur: t.add('P1M2DT3H').iso(), \
+             dDur: D.date('2026-07-10').sub('P1W').iso(), \
+             span: D.parse('2027-03-20T00:00:00Z').diff_span('2026-01-15T00:00:00Z', 'years').iso, \
+             dSpan: D.date('2026-07-19').diff_span('2026-07-10', 'weeks').iso, \
+             addBiz: ny.add_business_days(1, cal).iso(), \
+             isBiz: D.date('2026-07-13').is_business_day(cal), \
+             between: ny.business_days_between('2026-07-17', cal), \
+             convert: $('100.00', 'USD').convert('EUR', '0.9234').to_string() }); }",
+        Profile::Deterministic,
+    );
+    for expected in [
+        "\"dur\":\"2026-08-12T18:00:00Z\"",
+        "\"dDur\":\"2026-07-03\"",
+        "\"span\":\"P1Y2M5D\"",
+        "\"dSpan\":\"P1W2D\"",
+        "\"addBiz\":\"2026-07-14T11:00:00-04:00[America/New_York]\"",
+        "\"isBiz\":false",
+        "\"between\":4",
+        "\"convert\":\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    assert!(out.contains("92.34"), "convert under Deterministic: {out}");
+    assert!(!out.contains("ERROR"), "{out}");
 }
 
 /// Under the full profile `$std.datetime.now` is present and returns a value.
@@ -741,14 +771,15 @@ fn plain_date_rejections() {
              bad: msg(() => D.date(5)), \
              zone: msg(() => D.date('2026-07-10').to_datetime('Nope/Zone')), \
              ws: msg(() => D.date(' 2026-07-10')), \
-             frac: msg(() => D.date('2026-07-10').add({days:1.5})) }); }",
+             frac: msg(() => D.date('2026-07-10').add({days:1.5})), \
+             extra: msg(() => D.date({year:2026, month:7, day:10, hour:13})) }); }",
     );
     for expected in [
         "\"dt\":\"date: expected a calendar date",
         "\"hours\":\"add: a date has no time units\"",
         "\"mins\":\"sub: a date has no time units\"",
-        "\"eq\":\"cannot compare a date with a datetime\"",
-        "\"eqRev\":\"cannot compare a datetime with a date\"",
+        "\"eq\":\"eq: cannot mix a date and a datetime\"",
+        "\"eqRev\":\"eq: cannot mix a date and a datetime\"",
         "\"fmt\":\"format: a date has no time tokens\"",
         "\"over\":\"add: ",
         "\"unit\":\"start_of: ",
@@ -757,6 +788,7 @@ fn plain_date_rejections() {
         "\"zone\":\"to_datetime: ",
         "\"ws\":\"date: cannot parse",
         "\"frac\":\"add: ",
+        "\"extra\":\"date: unknown field 'hour'\"",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
     }
@@ -871,8 +903,8 @@ fn add_rejects_non_object_delta() {
              d0: msg(() => d.add()), \
            }); }",
     );
-    let add = "add: delta must be an object or ISO 8601 duration string";
-    let sub = "sub: delta must be an object or ISO 8601 duration string";
+    let add = "add: delta must be a plain object or ISO 8601 duration string";
+    let sub = "sub: delta must be a plain object or ISO 8601 duration string";
     for key in ["t5", "tt", "tn", "t0", "d5", "dn", "d0"] {
         assert!(
             out.contains(&format!("\"{key}\":\"{add}\"")),
@@ -883,6 +915,93 @@ fn add_rejects_non_object_delta() {
         assert!(
             out.contains(&format!("\"{key}\":\"{sub}\"")),
             "{key}: {out}"
+        );
+    }
+}
+
+/// Delta values are validated, never coerced: calendar units must be safe integers, clock units
+/// finite numbers summing to whole milliseconds; only a plain object (or a string) is a delta.
+#[test]
+fn add_validates_delta_values() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; const date = D.date; \
+           const msg = (f) => { try { return 'no throw: ' + f(); } catch (e) { return e.message; } }; \
+           const t = D.parse('2026-01-01T00:00:00Z'); const d = date('2026-07-10'); \
+           return json({ \
+             tStr: msg(() => t.add({ weeks: '1', days: '2' })), \
+             tBool: msg(() => t.add({ days: true })), \
+             tNaN: msg(() => t.add({ days: NaN })), \
+             tNull: msg(() => t.add({ days: null })), \
+             tFrac: msg(() => t.add({ days: 1.5 })), \
+             tYears: msg(() => t.sub({ years: 1e300 })), \
+             tMonthsSum: msg(() => t.add({ years: Number.MAX_SAFE_INTEGER })), \
+             tHalfMs: msg(() => t.add({ ms: 0.5 })), \
+             tInf: msg(() => t.add({ hours: Infinity })), \
+             tHStr: msg(() => t.add({ hours: '1' })), \
+             tSubNaN: msg(() => t.sub({ minutes: NaN })), \
+             tSubFine: msg(() => t.sub({ seconds: 0.0005 })), \
+             tHuge: msg(() => t.add({ hours: 1e300 })), \
+             tDate: msg(() => t.add(d)), \
+             tJsDate: msg(() => t.add(new Date(0))), \
+             tMap: msg(() => t.sub(new Map())), \
+             tOkFrac: t.add({ hours: 1.5 }).iso(), \
+             tOk11h: D.parse('2026-07-10T00:00:00Z').add({ hours: 1.1 }).iso(), \
+             tOk1005s: D.parse('2026-07-10T00:00:00Z').add({ seconds: 1.005 }).iso(), \
+             tOk23h: D.parse('2026-07-10T00:00:00Z').add({ hours: 2.3 }).iso(), \
+             tAddFine: msg(() => t.add({ seconds: 0.0005 })), \
+             tOkUndef: t.add({ days: undefined, hours: 1 }).iso(), \
+             tOkNullProto: t.add(Object.assign(Object.create(null), { days: 1 })).iso(), \
+             dStr: msg(() => d.add({ weeks: '1' })), \
+             dBool: msg(() => d.add({ days: true })), \
+             dNaN: msg(() => d.sub({ days: NaN })), \
+             dNull: msg(() => d.add({ days: null })), \
+             dDate: msg(() => d.add(new Date(0))), \
+             dMap: msg(() => d.add(new Map())), \
+             dDt: msg(() => d.add(t)), \
+             dSubD: msg(() => d.sub(date('2026-01-01'))), \
+             dOkNullProto: d.add(Object.assign(Object.create(null), { days: 1 })).iso(), \
+           }); }",
+    );
+    let add_obj = "add: delta must be a plain object or ISO 8601 duration string";
+    let sub_obj = "sub: delta must be a plain object or ISO 8601 duration string";
+    for (key, expected) in [
+        ("tStr", "add: weeks must be an integer"),
+        ("tBool", "add: days must be an integer"),
+        ("tNaN", "add: days must be an integer"),
+        ("tNull", "add: days must be an integer"),
+        ("tFrac", "add: days must be an integer"),
+        ("tYears", "sub: years must be an integer"),
+        ("tMonthsSum", "add: duration out of range"),
+        ("tHalfMs", "add: duration finer than milliseconds"),
+        ("tInf", "add: hours must be a number"),
+        ("tHStr", "add: hours must be a number"),
+        ("tSubNaN", "sub: minutes must be a number"),
+        ("tSubFine", "sub: duration finer than milliseconds"),
+        ("tHuge", "add: duration out of range"),
+        ("tDate", add_obj),
+        ("tJsDate", add_obj),
+        ("tMap", sub_obj),
+        ("tOkFrac", "2026-01-01T01:30:00Z"),
+        ("tOk11h", "2026-07-10T01:06:00Z"),
+        ("tOk1005s", "2026-07-10T00:00:01.005Z"),
+        ("tOk23h", "2026-07-10T02:18:00Z"),
+        ("tAddFine", "add: duration finer than milliseconds"),
+        ("tOkUndef", "2026-01-01T01:00:00Z"),
+        ("tOkNullProto", "2026-01-02T00:00:00Z"),
+        ("dStr", "add: weeks must be an integer"),
+        ("dBool", "add: days must be an integer"),
+        ("dNaN", "sub: days must be an integer"),
+        ("dNull", "add: days must be an integer"),
+        ("dDate", add_obj),
+        ("dMap", add_obj),
+        ("dDt", add_obj),
+        ("dSubD", sub_obj),
+        ("dOkNullProto", "2026-07-11"),
+    ] {
+        assert!(
+            out.contains(&format!("\"{key}\":\"{expected}\"")),
+            "{key} → {expected}: {out}"
         );
     }
 }
@@ -989,6 +1108,8 @@ fn diff_span_errors() {
              mixed: msg(() => t.diff_span(d)), \
              dmixed: msg(() => d.diff_span(t)), \
              dinMixed: msg(() => d.diff_in(t, 'days')), \
+             tdiff: msg(() => t.diff(d)), \
+             tdinMixed: msg(() => t.diff_in(d, 'days')), \
              tdin: msg(() => t.diff_in(t, 'decades')), \
            }); }",
     );
@@ -998,9 +1119,11 @@ fn diff_span_errors() {
         "\"dinunit\":\"diff_in: unknown unit 'hours'\"",
         "\"badStr\":\"diff_span: ",
         "\"dbadStr\":\"diff_span: ",
-        "\"mixed\":\"cannot compare a datetime with a date\"",
-        "\"dmixed\":\"cannot compare a date with a datetime\"",
-        "\"dinMixed\":\"cannot compare a date with a datetime\"",
+        "\"mixed\":\"diff_span: cannot mix a date and a datetime\"",
+        "\"dmixed\":\"diff_span: cannot mix a date and a datetime\"",
+        "\"dinMixed\":\"diff_in: cannot mix a date and a datetime\"",
+        "\"tdiff\":\"diff: cannot mix a date and a datetime\"",
+        "\"tdinMixed\":\"diff_in: cannot mix a date and a datetime\"",
         "\"tdin\":\"diff_in: unknown unit 'decades'\"",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
@@ -1106,7 +1229,6 @@ fn business_calendar_rejections() {
              calType: msg(() => d.add_business_days(1, 5)), \
              calTypeT: msg(() => t.is_business_day('x')), \
              mixD: msg(() => d.business_days_between(t)), \
-             mixT: msg(() => t.business_days_between(d)), \
              badOther: msg(() => d.business_days_between(5)), \
              badOtherT: msg(() => t.business_days_between('nope')), \
              zeroCal: msg(() => d.add_business_days(0, { weekend: [8] })), \
@@ -1128,8 +1250,7 @@ fn business_calendar_rejections() {
         "\"dtHol\":\"business calendar: date: expected a calendar date (YYYY-MM-DD), got a date-time\"",
         "\"calType\":\"add_business_days: calendar must be an object\"",
         "\"calTypeT\":\"is_business_day: calendar must be an object\"",
-        "\"mixD\":\"cannot compare a date with a datetime\"",
-        "\"mixT\":\"cannot compare a datetime with a date\"",
+        "\"mixD\":\"business_days_between: cannot mix a date and a datetime\"",
         "\"badOther\":\"business_days_between: expected a date or date string\"",
         "\"zeroCal\":\"business calendar: weekend must be distinct ISO weekdays 1-7\"",
         "\"typo\":\"add_business_days: unknown calendar key 'holiday'\"",
@@ -1150,6 +1271,37 @@ fn business_calendar_rejections() {
         out.contains("\"badOtherT\":\"business_days_between: "),
         "{out}"
     );
+}
+
+/// On a datetime, `business_days_between` takes a date or a date-only string as that calendar date
+/// directly (never as UTC midnight re-viewed in the zone, which is the day before west of UTC);
+/// a datetime, epoch ms or date-time string maps to its date in the receiver's view zone.
+#[test]
+fn datetime_business_days_between_takes_calendar_dates() {
+    let out = run_script(
+        "function handler() { \
+           const D = $std.datetime; \
+           const ny = D.parse('2026-07-10T15:00:00Z').in_zone('America/New_York'); \
+           return json({ \
+             str: ny.business_days_between('2026-07-17'), \
+             basic: ny.business_days_between('20260717'), \
+             date: ny.business_days_between(D.date('2026-07-17')), \
+             dt: ny.business_days_between('2026-07-17T15:00:00Z'), \
+             ms: ny.business_days_between(D.parse('2026-07-17T15:00:00Z').epoch_ms()), \
+             back: ny.business_days_between(D.date('2026-07-03')), \
+             hol: ny.business_days_between('2026-07-17', { holidays: ['2026-07-13'] }) }); }",
+    );
+    for expected in [
+        "\"str\":5",
+        "\"basic\":5",
+        "\"date\":5",
+        "\"dt\":5",
+        "\"ms\":5",
+        "\"back\":-5",
+        "\"hol\":4",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
 }
 
 /// A business-day result landing in a DST gap moves forward (the `add({days})` rule). Africa/Cairo

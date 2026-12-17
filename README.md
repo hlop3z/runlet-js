@@ -257,6 +257,7 @@ function handler(ctx) {
   // percent:    pct add_pct sub_pct     rounding: round(mode?)  ["half_up" default, "half_even", up/down/ceil/floor]
   // split:      allocate(weights) allocate_to(n) split(n)   (largest-remainder, sums exactly)
   // compare:    cmp eq lt lte gt gte is_zero is_negative is_positive
+  // convert:    convert(to, rate, mode?)  (you supply the rate: 1 this = rate `to`; no FX data ships)
   // out:        to_minor() (integer cents) · amount()→Decimal · currency() · format() · to_string()
   return json({ total: gross, cents: gross.to_minor() }, null);
   // json → { "total": { "amount": "108.25", "currency": "USD", "minor_units": 10825 }, "cents": 10825 }
@@ -345,7 +346,7 @@ function handler(ctx) {
 
 `datetime` is an **always-on** value-util (no config, like `$`/`Decimal`): a callable factory
 (`$std.datetime(input)` ≡ `$std.datetime.parse`) plus `$std.datetime.now()` / `$std.datetime.parse(x)` /
-`$std.datetime.from(parts, zone?)`. A value is an immutable **canonical UTC instant** with chainable,
+`$std.datetime.from(parts, zone?)`, and `$std.datetime.date(x)` for a calendar date. A value is an immutable **canonical UTC instant** with chainable,
 snake_case methods; a zoned *view* (`in_zone`) re-interprets components/boundaries/formatting in
 an IANA timezone without moving the instant. Pure, unmetered. `$std.datetime.now()` is *removed* (not
 stubbed) under the deterministic profile.
@@ -361,8 +362,16 @@ function handler(ctx) {
 
   // calendar arithmetic (months/years clamp end-of-month: Jan 31 + 1mo → Feb 28/29)
   var due = d.add({ months: 1 }).end_of("month");   // period boundaries: start_of/end_of
+  d.add("P1M2DT3H");                                 // ISO 8601 duration strings work in add/sub
   d.add_business_days(3, { holidays: ["2026-12-25"] }); // your weekend + holidays (default Sat/Sun)
+  d.business_days_between(due, { weekend: [5, 6] }); // half-open [start, end); no holiday data ships
   d.diff(due);                                       // { total_ms, total_seconds, days, hours, ... }
+  due.diff_span(d, "months").iso;                    // "P1M…" calendar span; d.add(iso) gives back due
+
+  // calendar dates: no time, no zone (due dates, holidays, birthdays)
+  var inv = $std.datetime.date("2026-07-10");        // YYYY-MM-DD / YYYYMMDD / {year, month, day}
+  inv.add({ days: 30 }).iso();                       // "2026-08-09"
+  d.to_date("America/New_York");                     // instant → day, zone named on purpose
 
   // timezone-correct: "end of month in the customer's timezone"
   var local = due.in_zone("America/New_York");

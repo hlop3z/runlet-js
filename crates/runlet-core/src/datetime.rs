@@ -6,7 +6,8 @@
 //! `snake_case` methods; a zoned *view* (`in_zone`) re-interprets components/boundaries/formatting in
 //! an IANA zone without moving the instant.
 //!
-//! Pure JS (`js/datetime.js`) over the shared `__sys` bridge's `datetime` domain (`sys.rs`) — the
+//! Pure JS (`js/datetime.js`) over the shared `__sys` bridge's `datetime` domain (`sys/datetime.rs`;
+//! also `sys/date.rs`, `sys/duration.rs`, `sys/business.rs`) — the
 //! calendar/timezone math is Rust (jiff), so this injector only evals the wrapper.
 //! It **must** run after `__sys` is registered. Injected (lazily) under both profiles; under
 //! [`crate::engine::Profile::Deterministic`] the lazy builder constructs the variant with only the
