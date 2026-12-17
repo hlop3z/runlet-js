@@ -369,8 +369,10 @@
 
   // ---- business days on a date (Rust `business` domain) ----------------
   // A calendar is `{weekend?, holidays?}`, validated and applied in Rust (one call per method).
-  // MAX_BUSINESS_DAYS is only a pre-check mirroring the Rust cap; tests tie the two together.
+  // MAX_BUSINESS_DAYS / MAX_HOLIDAYS are only O(1) pre-checks mirroring the Rust caps (a test in
+  // sys/business.rs ties them); they stop oversize input before it is mapped and serialized.
   var MAX_BUSINESS_DAYS = 100000;
+  var MAX_HOLIDAYS = 10000;
   var CALENDAR_KEYS = ["weekend", "holidays"];
   function checkBusinessN(n) {
     if (typeof n !== "number" || !Number.isInteger(n)) {
@@ -392,6 +394,12 @@
       if (CALENDAR_KEYS.indexOf(keys[i]) < 0) {
         throw new Error(method + ": unknown calendar key '" + keys[i] + "'");
       }
+    }
+    if (Array.isArray(cal.weekend) && cal.weekend.length > 7) {
+      throw new Error("business calendar: weekend must be distinct ISO weekdays 1-7");
+    }
+    if (Array.isArray(cal.holidays) && cal.holidays.length > MAX_HOLIDAYS) {
+      throw new Error("business calendar: more than " + MAX_HOLIDAYS + " holidays");
     }
     if (cal.weekend !== undefined) payload.weekend = cal.weekend;
     if (cal.holidays !== undefined) {

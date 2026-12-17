@@ -1090,6 +1090,8 @@ fn business_calendar_rejections() {
            const t = D.parse('2026-07-10T00:00:00Z'); \
            function msg(f) { try { f(); return 'no error'; } catch (e) { return String(e.message); } } \
            const many = []; for (let i = 0; i < 10001; i++) many.push('2026-07-13'); \
+           const trip = { toJSON() { throw new Error('serialized'); } }; \
+           function tripwire(len) { const a = []; for (let i = 0; i < len; i++) a.push(trip); return a; } \
            return json({ \
              dFrac: msg(() => d.add_business_days(1.5)), \
              dBig: msg(() => d.add_business_days(100001)), \
@@ -1109,6 +1111,9 @@ fn business_calendar_rejections() {
              badOtherT: msg(() => t.business_days_between('nope')), \
              zeroCal: msg(() => d.add_business_days(0, { weekend: [8] })), \
              typo: msg(() => d.add_business_days(1, { holiday: ['2026-07-13'] })), \
+             jsHolCap: msg(() => t.business_days_between('2026-07-13T00:00:00Z', { holidays: tripwire(10001) })), \
+             jsWkCap: msg(() => d.is_business_day({ weekend: tripwire(8) })), \
+             atCap: msg(() => d.is_business_day({ holidays: tripwire(10000) })), \
              outOfRange: msg(() => D.date('9999-12-30').add_business_days(5)) }); }",
     );
     assert!(!out.contains("no error"), "{out}");
@@ -1128,6 +1133,11 @@ fn business_calendar_rejections() {
         "\"badOther\":\"business_days_between: expected a date or date string\"",
         "\"zeroCal\":\"business calendar: weekend must be distinct ISO weekdays 1-7\"",
         "\"typo\":\"add_business_days: unknown calendar key 'holiday'\"",
+        // O(1) JS pre-checks: an oversize list throws before any entry is serialized.
+        "\"jsHolCap\":\"business calendar: more than 10000 holidays\"",
+        "\"jsWkCap\":\"business calendar: weekend must be distinct ISO weekdays 1-7\"",
+        // At the cap the list is serialized (the tripwire fires), proving the bound is exact.
+        "\"atCap\":\"serialized\"",
         "\"outOfRange\":\"add_business_days: date out of range (supported: years 0000-9999)\"",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");

@@ -265,6 +265,20 @@ mod tests {
         assert_eq!(MAX_HOLIDAYS, 10_000, "documented cap");
     }
 
+    /// The JS pre-checks in `datetime.js` declare the same caps as Rust (drift in either direction
+    /// fails here).
+    #[test]
+    fn js_caps_mirror_rust() {
+        let js = crate::datetime::DATETIME_WRAPPER;
+        let days = format!("var MAX_BUSINESS_DAYS = {MAX_BUSINESS_DAYS};");
+        let holidays = format!("var MAX_HOLIDAYS = {MAX_HOLIDAYS};");
+        assert!(js.contains(&days), "datetime.js must declare `{days}`");
+        assert!(
+            js.contains(&holidays),
+            "datetime.js must declare `{holidays}`"
+        );
+    }
+
     #[test]
     fn add_skips_weekend_and_holidays() {
         assert_eq!(add(&json!({"d": "2026-07-10", "n": 1})), "2026-07-13");
