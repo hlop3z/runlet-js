@@ -4,28 +4,21 @@
 //! Access controlled per-request via `allowed_hosts`.
 //! Each call is metered in `HttpMetric` for auditing.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use reqwest::blocking::Client;
-use reqwest::redirect;
 use rquickjs::{Ctx, Function, Value as JsValue};
 use serde::Serialize;
 
 use crate::errors::{self, ErrorOwner, Fault};
 use crate::sandbox::{self, Collector};
-use crate::ssrf::{self, block_private_ip};
 
-/// Timeout for each HTTP request from JS.
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+mod transport;
 
-/// Maximum HTTP response body size (10 MiB).
-const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
-
-/// Maximum number of redirects to follow per request.
-const MAX_REDIRECTS: usize = 5;
+pub(crate) use transport::ReqwestTransport;
+pub use transport::{HttpRequest, HttpResponse, HttpTransport};
 
 /// Headers users cannot override.
 const PROTECTED_HEADERS: &[&str] = &[
@@ -36,7 +29,7 @@ const PROTECTED_HEADERS: &[&str] = &[
 ];
 
 /// JS wrapper — loaded from `src/js/http.js` at compile time.
-const HTTP_WRAPPER: &str = include_str!("js/http.js");
+const HTTP_WRAPPER: &str = include_str!("../js/http.js");
 
 /// Fallback fault for an HTTP transport error with no specific predicate.
 const HTTP_FALLBACK: Fault = Fault::new("HTTP_ERROR", true, ErrorOwner::Operator);
@@ -44,44 +37,24 @@ const HTTP_FALLBACK: Fault = Fault::new("HTTP_ERROR", true, ErrorOwner::Operator
 const HTTP_OP_LIMIT: Fault = Fault::new("HTTP_OP_LIMIT", false, ErrorOwner::Developer);
 /// URL rejected by the SSRF guard / `allowed_hosts` (deterministic) — the script chose it.
 const HTTP_SSRF_BLOCKED: Fault = Fault::new("HTTP_SSRF_BLOCKED", false, ErrorOwner::Developer);
-/// Response exceeded the body size cap (deterministic).
-const HTTP_BODY_TOO_LARGE: Fault = Fault::new("HTTP_BODY_TOO_LARGE", false, ErrorOwner::Developer);
 
 /// An HTTP error carrying its classified [`Fault`] plus the raw message.
 ///
 /// Unlike a *throwing* capability, `http` never throws (§13): the closure turns this into an
 /// **in-band** `{ status: 0, error }` value the script inspects.
 #[derive(Debug)]
-struct HttpError {
+pub struct HttpError {
     /// Classified code + retry hint.
-    fault: Fault,
+    pub fault: Fault,
     /// Raw message.
-    message: String,
+    pub message: String,
 }
 
 impl HttpError {
     /// Builds an error with an explicit fault.
-    const fn new(fault: Fault, message: String) -> Self {
+    #[must_use]
+    pub const fn new(fault: Fault, message: String) -> Self {
         Self { fault, message }
-    }
-
-    /// Classifies a `reqwest` transport error by its predicates.
-    fn from_transport(err: &reqwest::Error, method: &str, url: &str) -> Self {
-        Self {
-            fault: classify(err),
-            message: format!("HTTP {method} {url}: {err}"),
-        }
-    }
-}
-
-/// Maps a `reqwest::Error` to a [`Fault`] (docs/99-errors.md).
-fn classify(err: &reqwest::Error) -> Fault {
-    if err.is_timeout() {
-        Fault::new("HTTP_TIMEOUT", true, ErrorOwner::Operator)
-    } else if err.is_connect() {
-        Fault::new("HTTP_CONNECT", true, ErrorOwner::Operator)
-    } else {
-        HTTP_FALLBACK
     }
 }
 
@@ -110,37 +83,25 @@ impl HttpMetric {
     }
 }
 
-/// Injects the `http` global and returns a metrics collector.
+/// Injects the `http` global over `transport` and returns a metrics collector.
+///
+/// The op-count limit, URL parse, scheme allowlist, and `allowed_hosts` check run here for every
+/// transport, so a request to an unlisted host never reaches `transport`. The private-IP/DNS
+/// check is the real transport's job (it resolves DNS), so the private-target relax is configured
+/// on the transport the caller built (see `ReqwestTransport::new`), not here.
 ///
 /// # Errors
 ///
-/// Returns an error if client creation, registration, or JS eval fails.
+/// Returns an error if registration or JS eval fails.
 pub fn inject_http(
     qctx: &Ctx<'_>,
     allowed_hosts: &[String],
     max_ops: usize,
-    allow_private: bool,
     wildcard_allowed: bool,
+    transport: Arc<dyn HttpTransport>,
 ) -> Result<Collector<HttpMetric>, Box<dyn Error + Send + Sync>> {
     let hosts = Arc::new(allowed_hosts.to_vec());
     let metrics = sandbox::new_collector();
-
-    // Build client with redirect policy that validates each hop.
-    let redirect_hosts = Arc::clone(&hosts);
-    let policy = redirect::Policy::custom(move |attempt| {
-        validate_redirect(&redirect_hosts, attempt, allow_private, wildcard_allowed)
-    });
-    let client = Client::builder()
-        .timeout(HTTP_TIMEOUT)
-        .redirect(policy)
-        // Pin resolution: the address reqwest connects to is the one the SSRF filter passed,
-        // closing the DNS-rebinding TOCTOU window between a pre-check and the connect lookup. The
-        // resolver also permits the D6 `host:port`-allowlisted local hosts, matching the pre-check.
-        .dns_resolver(Arc::new(ssrf::SsrfResolver::with_bypass(
-            allow_private,
-            Arc::new(bypass_host_set(allowed_hosts)),
-        )))
-        .build()?;
 
     let closure_hosts = Arc::clone(&hosts);
     let closure_metrics = Arc::clone(&metrics);
@@ -154,8 +115,8 @@ pub fn inject_http(
 
             let start = Instant::now();
 
-            let host = match validate_url(&url, &closure_hosts, allow_private, wildcard_allowed) {
-                Ok(validated_host) => validated_host,
+            let host = match validate_url(&url, &closure_hosts, wildcard_allowed) {
+                Ok((validated_host, _port)) => validated_host,
                 Err(err) => {
                     let mctx = MetricCtx {
                         method: &method,
@@ -176,8 +137,17 @@ pub fn inject_http(
             };
 
             let headers = parse_headers(&headers_json);
+            let request = HttpRequest {
+                method: &method,
+                url: &url,
+                body: &body,
+                headers: &headers,
+            };
 
-            match execute_http(&client, &method, &url, &body, &headers) {
+            match transport
+                .send(&request)
+                .and_then(|resp| format_response(&resp))
+            {
                 Ok((status, response_bytes, json)) => {
                     sandbox::record(&closure_metrics, mctx.finish(status, response_bytes));
                     json
@@ -197,6 +167,23 @@ pub fn inject_http(
     drop(wrapper);
 
     Ok(metrics)
+}
+
+/// Shapes a transport response into the FFI JSON `{"status":N,"body":"..."}`. Returns
+/// `(status, response_bytes, json)`.
+fn format_response(resp: &HttpResponse) -> Result<(u16, usize, String), HttpError> {
+    let escaped_body = serde_json::to_string(&resp.body).map_err(|err| {
+        HttpError::new(
+            HTTP_FALLBACK,
+            format!("failed to serialize response: {err}"),
+        )
+    })?;
+    let status = resp.status;
+    Ok((
+        status,
+        resp.body.len(),
+        format!("{{\"status\":{status},\"body\":{escaped_body}}}"),
+    ))
 }
 
 // -- Helpers ----------------------------------------------------------------
@@ -240,14 +227,14 @@ fn is_scheme_allowed(scheme: &str) -> bool {
     ALLOWED_SCHEMES.contains(&scheme)
 }
 
-/// Validates URL: checks the scheme allowlist, allowed hosts, and blocks private/internal IPs.
-/// Returns the host string (for metrics) on success.
+/// Validates URL: checks the scheme allowlist and allowed hosts. Returns `(host, port)` on
+/// success. The private-IP block is not checked here — it resolves DNS, so it belongs to the real
+/// transport ([`ReqwestTransport`]).
 fn validate_url(
     url: &str,
     allowed: &[String],
-    allow_private: bool,
     wildcard_allowed: bool,
-) -> Result<String, String> {
+) -> Result<(String, u16), String> {
     let parsed = reqwest::Url::parse(url).map_err(|err| format!("invalid URL '{url}': {err}"))?;
 
     if !is_scheme_allowed(parsed.scheme()) {
@@ -266,42 +253,7 @@ fn validate_url(
         return Err(format!("host '{host}' is not in allowed_hosts"));
     }
 
-    // A target explicitly allowlisted as `host:port` (D6) skips the private-IP block for that one
-    // host — the production-safe way to reach a co-located service without the blanket `debug` relax.
-    if !is_local_bypass(host, port, allowed) {
-        block_private_ip(host, port, allow_private)?;
-    }
-
-    Ok(host.into())
-}
-
-/// Validates a redirect hop against allowed hosts and private IPs.
-fn validate_redirect(
-    hosts: &[String],
-    attempt: redirect::Attempt<'_>,
-    allow_private: bool,
-    wildcard_allowed: bool,
-) -> redirect::Action {
-    if attempt.previous().len() >= MAX_REDIRECTS {
-        return attempt.stop();
-    }
-    let url = attempt.url();
-    // Re-check the scheme per hop — a redirect to `file://`/`gopher://`/… is refused here, not
-    // left to the client's supported-scheme set.
-    if !is_scheme_allowed(url.scheme()) {
-        return attempt.stop();
-    }
-    let host = url.host_str().unwrap_or("");
-    let port = url.port_or_known_default().unwrap_or(80);
-    if !is_host_allowed(host, port, hosts, wildcard_allowed) {
-        return attempt.stop();
-    }
-    // Honor the D6 local bypass on redirect hops too, so a redirect to an allowlisted co-located
-    // `host:port` is followed while every other private target stays blocked.
-    if !is_local_bypass(host, port, hosts) && block_private_ip(host, port, allow_private).is_err() {
-        return attempt.stop();
-    }
-    attempt.follow()
+    Ok((host.into(), port))
 }
 
 /// Returns `true` if the host is in the allowed list. An entry may be a bare `host` (matches that
@@ -330,21 +282,6 @@ fn is_local_bypass(host: &str, port: u16, allowed: &[String]) -> bool {
     allowed.iter().any(|ah| ah.to_lowercase() == host_port)
 }
 
-/// The set of host names that carry an explicit `host:port` entry in `allowed_hosts` (the D6
-/// bypass hosts) — passed to the connect-time [`ssrf::SsrfResolver`] so its private-IP filter also
-/// permits those hosts, matching the pre-check's bypass. A bare `host` entry contributes nothing.
-fn bypass_host_set(allowed: &[String]) -> HashSet<String> {
-    allowed
-        .iter()
-        .filter_map(|entry| {
-            let (host, port) = entry.rsplit_once(':')?;
-            // Only a numeric-port `host:port` entry is a bypass; a bare host (or an IPv6 literal
-            // fragment) is not.
-            (port.parse::<u16>().is_ok() && !host.is_empty()).then(|| host.to_lowercase())
-        })
-        .collect()
-}
-
 /// Extracts the host from a URL (privacy: no path/query). Used for metrics only.
 fn extract_host(url: &str) -> String {
     reqwest::Url::parse(url)
@@ -368,84 +305,8 @@ fn parse_headers(headers_json: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-// -- HTTP execution ---------------------------------------------------------
-
-/// Executes an HTTP request. Returns `(status, response_bytes, json_string)`.
-fn execute_http(
-    client: &Client,
-    method: &str,
-    url: &str,
-    body: &str,
-    headers: &BTreeMap<String, String>,
-) -> Result<(u16, usize, String), HttpError> {
-    let req_method: reqwest::Method = method.parse().map_err(|err| {
-        HttpError::new(
-            HTTP_FALLBACK,
-            format!("invalid HTTP method '{method}': {err}"),
-        )
-    })?;
-
-    let mut request = client.request(req_method, url);
-
-    for (key, val) in headers {
-        request = request.header(key, val);
-    }
-
-    if !body.is_empty() {
-        request = request
-            .header("Content-Type", "application/json")
-            .body(body.to_owned());
-    }
-
-    let response = request
-        .send()
-        .map_err(|err| HttpError::from_transport(&err, method, url))?;
-
-    let status = response.status().as_u16();
-
-    // Reject oversized responses before reading into memory.
-    if let Some(len) = response.content_length() {
-        let size = usize::try_from(len).unwrap_or(usize::MAX);
-        if size > MAX_RESPONSE_BYTES {
-            return Err(HttpError::new(
-                HTTP_BODY_TOO_LARGE,
-                format!("response too large: {len} bytes (max {MAX_RESPONSE_BYTES})"),
-            ));
-        }
-    }
-
-    let response_body = response.text().map_err(|err| {
-        HttpError::new(
-            HTTP_FALLBACK,
-            format!("failed to read response body: {err}"),
-        )
-    })?;
-
-    // Post-read check (Content-Length can lie or be absent).
-    if response_body.len() > MAX_RESPONSE_BYTES {
-        return Err(HttpError::new(
-            HTTP_BODY_TOO_LARGE,
-            format!(
-                "response too large: {} bytes (max {MAX_RESPONSE_BYTES})",
-                response_body.len()
-            ),
-        ));
-    }
-
-    let response_bytes = response_body.len();
-    let escaped_body = serde_json::to_string(&response_body).map_err(|err| {
-        HttpError::new(
-            HTTP_FALLBACK,
-            format!("failed to serialize response: {err}"),
-        )
-    })?;
-
-    Ok((
-        status,
-        response_bytes,
-        format!("{{\"status\":{status},\"body\":{escaped_body}}}"),
-    ))
-}
-
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod transport_tests;

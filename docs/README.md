@@ -40,7 +40,9 @@ Read these in order. Each one is short.
    Always on. 📝
 10. **[`check` — is this number typed right?](15-check.md)** — catch typos in cards, barcodes,
     and bank codes with their built-in check digit (`luhn`, `gtin`, `iso7064`). Always on. ✅
-11. **[When Things Go Wrong (Errors)](99-errors.md)** — what the robot hands back when
+11. **[Running and testing scripts locally](16-testing.md)** — `runlet run` and `runlet test`:
+    offline JSON test cases with fixture-backed HTTP, for CI.
+12. **[When Things Go Wrong (Errors)](99-errors.md)** — what the robot hands back when
     something fails, and how to read it. 🚦
 
 ## The super-powers 🦸

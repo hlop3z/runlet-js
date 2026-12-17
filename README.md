@@ -553,7 +553,8 @@ Optional `config.json` in the working directory. All fields have defaults:
     "max_ops": 1500,
     "max_concurrent_executions": 0
   },
-  "scripts_dir": "scripts"
+  "scripts_dir": "scripts",
+  "tests_dir": "tests"
 }
 ```
 
@@ -575,6 +576,7 @@ Optional `config.json` in the working directory. All fields have defaults:
 | `partition_buckets`            | `0` (256)     | Hashed partition buckets (used only when `max_concurrent_per_partition > 0`). More buckets = fewer key collisions.                                                                                                                                                                                                              |
 | `allow_wildcard_hosts`         | `false`       | Honor `allowed_hosts: ["*"]` (removes the host allowlist, leaving only the private-IP filter). Off by default: a `*` matches nothing. Never honored while `debug` is on.                                                                                                                                                        |
 | `scripts_dir`                  | _(unset)_     | Directory of registered scripts for execute-by-key. Unset = inline `script` only; `key` requests answer `SCRIPT_NOT_FOUND`.                                                                                                                                                                                                     |
+| `tests_dir`                    | `tests`       | Directory of `runlet test` case files (`*.json`); a file's key is its path without the extension. Used only by the `runlet test` subcommand. See [`docs/16-testing.md`](docs/16-testing.md). |
 | `modules_dir`                  | _(unset)_     | Directory of injectable ES modules for handler `import`. Unset = `import` never resolves. See [ES modules](#es-modules-import--export).                                                                                                                                                                                        |
 | `access_token`                 | _(unset)_     | Shared-secret bearer token gating `/execute` (constant-time compared); `/health` and `/metrics` stay open. Required on a non-loopback bind unless `allow_unauthenticated` is set.                                                                                                                                               |
 | `assert_network_isolation`     | `false`       | Operator assertion that the bind is reachable only through the gateway. Required to run an SSRF relaxation (`debug`, `engine.allow_wildcard_hosts`) on a non-loopback bind. |
@@ -598,6 +600,22 @@ Every execution runs in an isolated QuickJS context with:
 - HTTP host allowlist per request
 - Operation rate limiting per execution
 - Input size validation
+
+## Run and test scripts locally
+
+`runlet run` executes one script in-process and prints the envelope; `runlet test` runs JSON test
+cases against your registered scripts, offline, with `$std.http` served from fixtures, and exits
+non-zero on a mismatch.
+
+```sh
+runlet run billing/quote --context ctx.json
+runlet test            # every file under tests_dir (default: tests/)
+runlet test billing    # only test files whose key starts with "billing"
+```
+
+A test file `tests/billing/quote.json` tests the script `billing/quote`; see
+[`examples/pricing-tests`](examples/pricing-tests) for a working project and
+[`docs/16-testing.md`](docs/16-testing.md) for the file format, fixtures, live cases and exit codes.
 
 ## Testing
 

@@ -1,218 +1,128 @@
-//! runlet: A sandboxed JS execution service powered by `QuickJS` (HTTP front for `runlet-core`).
+//! runlet: A sandboxed JS execution service powered by `QuickJS` (HTTP front for `runlet-core`),
+//! plus the `run` / `test` developer commands.
 
+mod boot;
+mod cli;
 mod config;
 mod ct;
 mod handler;
+mod serve;
 mod status;
 mod telemetry;
+mod testing;
 
-use std::error::Error;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::env;
+use std::io;
+use std::path::Path;
+use std::process::ExitCode;
 
-use axum::Router;
-use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post};
-use axum::serve::ListenerExt as _;
 use rustls::crypto::aws_lc_rs;
-use tokio::net::TcpListener;
-use tokio::signal;
-use tokio::sync::Semaphore;
-use tracing::info;
+use tokio::runtime::Builder;
 
-use runlet_core::host::{HostSettings, LogicHost};
-use runlet_core::metrics::Metrics;
-use runlet_core::modules::ModuleRegistry;
-use runlet_core::partition::PartitionLimiter;
-use runlet_core::pool::JsPool;
-use runlet_core::registry::ScriptRegistry;
-
-use crate::config::Config;
-use crate::handler::AppState;
+use crate::cli::{Command, RunArgs, TestArgs, USAGE, UsageError};
 
 /// Use `mimalloc` as the global allocator for better small-allocation performance.
 /// `QuickJS` benefits significantly (~20-40%) from this via the `rust-alloc` feature.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// Entry point — loads config and starts the HTTP server.
-///
-/// # Errors
-///
-/// Returns an error if config is invalid or the server fails to start.
-#[tokio::main]
+/// Prints `text` to stderr (the CLI's diagnostic channel).
 #[expect(
-    clippy::too_many_lines,
-    reason = "linear startup wiring (config → registries → pool → host → bulkhead → serve); \
-              splitting it would scatter the one-shot setup state across helpers"
+    clippy::print_stderr,
+    reason = "CLI diagnostics before/outside the structured-log subscriber"
 )]
-async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
-    // Structured JSON logs to stdout. A load failure returns before any subscriber is installed;
-    // the error propagates from `main` and is printed.
-    let config_path = PathBuf::from("config.json");
-    let config = Config::load(&config_path)?;
-
-    telemetry::init();
-
-    // Install `aws-lc-rs` as the single process-wide rustls provider — reused by every TLS
-    // path (the `http` client) so the binary links one crypto
-    // stack. `Err` just means a default was already installed; either way we're set.
-    if aws_lc_rs::default_provider().install_default().is_err() {
-        tracing::warn!("rustls crypto provider was already installed");
-    }
-
-    // Fail closed: refuse an exposed bind with no `/execute` auth gate (see config.rs).
-    config.check_exposure()?;
-
-    info!(
-        memory_limit = config.engine.memory_limit,
-        max_stack_size = config.engine.max_stack_size,
-        timeout_ms = config.engine.timeout_ms,
-        "engine config"
-    );
-
-    if config.debug {
-        info!(
-            "DEBUG MODE: SSRF private-IP block relaxed (local testing only — do not use in production)"
-        );
-    }
-
-    // Load the read-only script registry before the engine config moves into the pool.
-    let script_registry = config.scripts_dir.as_deref().map_or_else(
-        || Ok(ScriptRegistry::default()),
-        |dir| ScriptRegistry::load(dir, config.engine.max_script_size),
-    )?;
-    if script_registry.count() > 0 {
-        info!(
-            "script registry: {} scripts loaded",
-            script_registry.count()
-        );
-    }
-
-    // Load the injectable ES-module registry (handlers `import` from it).
-    let module_registry = config.modules_dir.as_deref().map_or_else(
-        || Ok(ModuleRegistry::default()),
-        |dir| ModuleRegistry::load(dir, config.engine.max_script_size),
-    )?;
-    if module_registry.count() > 0 {
-        info!(
-            "module registry: {} modules loaded",
-            module_registry.count()
-        );
-    }
-    let modules = Arc::new(module_registry);
-
-    // Capture the `/execute` bearer token (the gateway→box service credential) before the engine
-    // config moves into the pool.
-    let access_token: Option<Arc<str>> = config.access_token.clone().map(Arc::from);
-    info!(
-        execute_auth = access_token.is_some(),
-        "/execute bearer auth"
-    );
-
-    let js_pool = JsPool::new(config.engine, modules)?;
-    info!("JS runtime pool: {} slots", js_pool.size());
-
-    // `EngineConfig` is `Copy`, so read the resolved limits out once for the server-side
-    // wiring before the pool moves into the `LogicHost`.
-    let engine_cfg = *js_pool.engine_config();
-    let body_limit = engine_cfg.max_body_size();
-    let max_concurrent = engine_cfg.resolved_max_concurrent(js_pool.size());
-    let per_partition = engine_cfg.max_concurrent_per_partition;
-    let partition_buckets = engine_cfg.resolved_partition_buckets();
-    info!("execution bulkhead: {max_concurrent} concurrent");
-    let partition_limiter = PartitionLimiter::new(partition_buckets, per_partition);
-    if partition_limiter.is_some() {
-        info!(
-            "per-partition fairness: {per_partition} concurrent/partition across {partition_buckets} buckets"
-        );
-    }
-    let registry = Arc::new(script_registry);
-    // The callable logic host owns the pool + engine limits; the HTTP front is one consumer of it
-    // (a non-HTTP scheduler could be another). It drives no I/O itself. The box ships **zero**
-    // capability defs: the built-in `http` is in-engine, and driver-backed capabilities are
-    // **user-composed** `CapabilityDef`s in an embedder's own binary — so the stock server exposes
-    // no `$std.io`.
-    let host = LogicHost::builder(
-        js_pool,
-        Arc::clone(&registry),
-        HostSettings {
-            limits: engine_cfg,
-            allow_private_targets: config.debug,
-        },
-    )
-    .build()
-    .map_err(|err| err.to_string())?;
-    // A cheap clone (all `Arc`-backed) kept out of `AppState` so the warm runtime pool can be
-    // disposed after axum has drained in-flight requests.
-    let host_lifecycle = host.clone();
-
-    let state = AppState {
-        host,
-        registry,
-        engine_cfg,
-        error_debug: config.error_debug,
-        limiter: Arc::new(Semaphore::new(max_concurrent)),
-        partition_limiter,
-        metrics: Arc::new(Metrics::default()),
-        bulkhead_capacity: max_concurrent,
-        access_token,
-        timeout_retryable: config.timeout_retryable,
-        retry_after_seconds: config.retry_after_seconds,
-        default_currency: config.default_currency.map(Arc::from),
-    };
-
-    let app = Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .route("/metrics", get(handler::metrics))
-        .route("/execute", post(handler::execute))
-        .layer(DefaultBodyLimit::max(body_limit))
-        .with_state(state);
-
-    let addr = config.server.addr();
-    info!("listening on {addr}");
-
-    let tcp_listener = TcpListener::bind(addr).await?;
-    let listener = tcp_listener.tap_io(|tcp_stream| {
-        if let Err(err) = tcp_stream.set_nodelay(true) {
-            tracing::warn!("failed to set TCP_NODELAY: {err}");
-        }
-    });
-
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-
-    // axum has drained in-flight requests (so every `host.run` has returned); reject any
-    // stragglers and dispose the warm runtime pool before exit.
-    host_lifecycle.shutdown();
-
-    info!("server shut down gracefully");
-    Ok(())
+fn eprint_text(text: &str) {
+    eprintln!("{text}");
 }
 
-/// Waits for SIGTERM (container stop) or Ctrl+C.
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        signal::ctrl_c().await.unwrap_or_else(|_err| unreachable!());
+/// Prints `text` to stdout (help output).
+#[expect(
+    clippy::print_stdout,
+    reason = "`--help` output is the command's result"
+)]
+fn print_text(text: &str) {
+    println!("{text}");
+}
+
+/// Starts the server on a multi-thread runtime (same behaviour as `#[tokio::main]`).
+fn run_serve(config: &Path) -> ExitCode {
+    let booted = match boot::boot(config) {
+        Ok(booted) => booted,
+        Err(err) => {
+            eprint_text(&format!("Error: {err}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    telemetry::init();
+    let runtime = match Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprint_text(&format!("Error: {err}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(serve::run(booted)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprint_text(&format!("Error: {err}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs `runlet run`: prints the envelope to stdout; usage/config/input errors exit `2`.
+fn run_script(args: &RunArgs) -> ExitCode {
+    let mut stdout = io::stdout().lock();
+    match cli::run::run_command(args, &mut stdout) {
+        Ok(code) => code,
+        Err(err) => {
+            eprint_text(&format!("Error: {err}"));
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Runs `runlet test`: prints the report to stdout; usage/config/test-file errors exit `2`.
+fn run_tests(args: &TestArgs) -> ExitCode {
+    let mut stdout = io::stdout().lock();
+    match testing::runner::test_command(args, &mut stdout) {
+        Ok(code) => code,
+        Err(err) => {
+            eprint_text(&format!("Error: {err}"));
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Entry point: parse arguments, install the process-wide TLS provider, dispatch.
+///
+/// `main` is deliberately synchronous: the real HTTP transport uses `reqwest::blocking`, which
+/// panics inside a tokio runtime, so `run` / `test` must not run under one. Only `serve` builds
+/// a runtime.
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let command = match cli::parse_args(&args) {
+        Ok(command) => command,
+        Err(UsageError(message)) => {
+            eprint_text(&format!("error: {message}\n\n{USAGE}"));
+            return ExitCode::from(2);
+        }
     };
 
-    #[cfg(unix)]
-    let terminate = async {
-        let _ = signal::unix::signal(signal::unix::SignalKind::terminate())
-            .unwrap_or_else(|_err| unreachable!())
-            .recv()
-            .await;
-    };
+    // Install `aws-lc-rs` as the single process-wide rustls provider — reused by every TLS
+    // path (the `http` client) so the binary links one crypto stack. `Err` just means a default
+    // was already installed; either way we're set.
+    if aws_lc_rs::default_provider().install_default().is_err() {
+        eprint_text("rustls crypto provider was already installed");
+    }
 
-    #[cfg(not(unix))]
-    let terminate = {
-        use core::future::pending;
-        pending::<()>()
-    };
-
-    tokio::select! {
-        () = ctrl_c => info!("received Ctrl+C, shutting down"),
-        () = terminate => info!("received SIGTERM, shutting down"),
+    match command {
+        Command::Serve { config } => run_serve(&config),
+        Command::Run(run_args) => run_script(&run_args),
+        Command::Test(test_args) => run_tests(&test_args),
+        Command::Help => {
+            print_text(USAGE);
+            ExitCode::SUCCESS
+        }
     }
 }

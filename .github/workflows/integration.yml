@@ -44,6 +44,10 @@ jobs:
       - name: Pre-build server
         run: cargo build -p runlet
 
+      # Offline, fixture-backed script tests (`runlet test`); no httpbin or server needed.
+      - name: Run example script tests
+        run: cd examples/pricing-tests && ../../target/debug/runlet test
+
       - name: Run box live suite
         run: python tests/test_simple.py
 

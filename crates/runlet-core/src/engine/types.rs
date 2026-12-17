@@ -6,6 +6,8 @@
 //! success/error [`ExecOutcome`], and the classified [`EngineError`]/[`CapabilityErr`]. No engine
 //! logic lives here — the injection, channel, and classification modules operate on these.
 
+#[cfg(feature = "http")]
+use std::sync::Arc;
 use std::time::Duration;
 
 use rquickjs::Runtime;
@@ -18,7 +20,7 @@ use crate::bytecode::BytecodeCache;
 use crate::capability::CapabilityRegistry;
 use crate::errors::{ErrorOwner, ErrorSource};
 #[cfg(feature = "http")]
-use crate::http::HttpMetric;
+use crate::http::{HttpMetric, HttpTransport};
 use crate::sys::SysConfig;
 
 /// Capability-injection + determinism profile for an execution.
@@ -33,8 +35,9 @@ pub enum Profile {
     /// No I/O capabilities are injected (the in-engine `http` and every registered capability are
     /// withheld) and nondeterminism is neutralized on top of the existing
     /// `eval`/`Proxy` removal. Only the pure `$std` helpers (`$`, crypto, …), `emit`, and a
-    /// consumer-supplied read-of-declared-dependencies hook are available. The
-    /// in-transaction logic tier.
+    /// consumer-supplied read-of-declared-dependencies hook are available. The one exception is
+    /// `$std.http` when the caller supplies an `HttpTransport` that reports itself deterministic
+    /// (fixtures): it stays available, served by that transport. The in-transaction logic tier.
     Deterministic,
 }
 
@@ -191,6 +194,11 @@ pub(crate) struct ExecParams<'a> {
     /// Allowed HTTP hosts (empty = disabled).
     #[cfg(feature = "http")]
     pub(crate) allowed_hosts: &'a [String],
+    /// The transport serving `$std.http` for this request. `None` = the live, SSRF-guarded
+    /// `ReqwestTransport` (only under [`Profile::Full`]); a supplied transport that reports
+    /// [`HttpTransport::is_deterministic`] also keeps `http` under [`Profile::Deterministic`].
+    #[cfg(feature = "http")]
+    pub(crate) http_transport: Option<&'a Arc<dyn HttpTransport>>,
     /// `$std` env/secrets context (None = no env/secrets injected).
     pub(crate) sys_config: Option<&'a SysConfig>,
     /// The composed capability registry (the mux's per-name routing table + the JS wrappers to

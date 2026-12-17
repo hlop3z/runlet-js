@@ -22,7 +22,7 @@ use crate::engine::{
     self, Effect, EngineError, ExecOutcome, ExecParams, LogEntry, LogLevel, Profile,
 };
 #[cfg(feature = "http")]
-use crate::http::HttpMetric;
+use crate::http::{HttpMetric, HttpTransport};
 use crate::pool::{JsPool, PoolStats};
 use crate::registry::ScriptRegistry;
 use crate::sys::SysConfig;
@@ -72,7 +72,8 @@ pub enum CodeRef<'a> {
 /// The driver-backed capabilities are named in [`io`](Self::io) (their wrappers come from the
 /// host's registered [`CapabilityDef`]s); the in-engine `http`/`sys` still carry their
 /// config here. Under [`Profile::Deterministic`] every I/O capability is withheld regardless
-/// (the boundary is enforced by the engine, not trusted here).
+/// (the boundary is enforced by the engine, not trusted here); the one exception is `http`
+/// served by a caller-supplied deterministic (fixture) `HttpTransport`.
 #[derive(Debug, Clone, Copy)]
 pub struct CapabilitySet<'a> {
     /// Allowed hosts for the `http` HTTP client (empty = `http` disabled).
@@ -125,6 +126,12 @@ pub struct Invocation<'a> {
     /// Resolved default currency for `$` / `money` construction (`config.currency` else the operator
     /// `default_currency`). `None` leaves the construction cascade fallback unset.
     pub default_currency: Option<&'a str>,
+    /// The transport serving `$std.http` for this invocation. `None` = the live, SSRF-guarded
+    /// client (only under [`Profile::Full`]). A transport whose
+    /// [`HttpTransport::is_deterministic`] is `true` (e.g. a test fixture) also keeps `http`
+    /// under [`Profile::Deterministic`]; a non-deterministic one never does.
+    #[cfg(feature = "http")]
+    pub http_transport: Option<Arc<dyn HttpTransport>>,
 }
 
 impl fmt::Debug for Invocation<'_> {
@@ -133,16 +140,20 @@ impl fmt::Debug for Invocation<'_> {
         reason = "descriptive name over the trait's terse `f`, matching the crate's min-ident lint"
     )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Invocation")
+        let base = &mut formatter.debug_struct("Invocation");
+        let fields = base
             .field("code", &self.code)
             .field("context_json", &self.context_json)
             .field("profile", &self.profile)
             .field("caps", &self.caps)
             .field("cache_namespace", &self.cache_namespace)
             .field("log_level", &self.log_level)
-            .field("default_currency", &self.default_currency)
-            .finish()
+            .field("default_currency", &self.default_currency);
+        #[cfg(feature = "http")]
+        let all = fields.field("http_transport", &self.http_transport.is_some());
+        #[cfg(not(feature = "http"))]
+        let all = fields;
+        all.finish()
     }
 }
 
@@ -173,6 +184,8 @@ impl<'a> Invocation<'a> {
             cache_namespace: None,
             log_level: None,
             default_currency: None,
+            #[cfg(feature = "http")]
+            http_transport: None,
         }
     }
 
@@ -209,6 +222,15 @@ impl<'a> Invocation<'a> {
     #[must_use]
     pub const fn default_currency(mut self, currency: &'a str) -> Self {
         self.default_currency = Some(currency);
+        self
+    }
+
+    /// Supplies the transport serving `$std.http` for this invocation (in place of the live
+    /// client). A deterministic transport also keeps `http` under [`Profile::Deterministic`].
+    #[cfg(feature = "http")]
+    #[must_use]
+    pub fn http_transport(mut self, transport: Arc<dyn HttpTransport>) -> Self {
+        self.http_transport = Some(transport);
         self
     }
 }
@@ -391,6 +413,8 @@ impl LogicHost {
                 profile: inv.profile,
                 #[cfg(feature = "http")]
                 allowed_hosts: inv.caps.allowed_hosts,
+                #[cfg(feature = "http")]
+                http_transport: inv.http_transport.as_ref(),
                 sys_config: inv.caps.sys,
                 registry: Some(&self.capabilities),
                 enabled_io: inv.caps.io,
