@@ -1,17 +1,10 @@
-//! `runlet test`: the JSON test-file format, loading and discovery.
+//! `runlet test`: the JSON test-file format, fixtures, assertions, the runner and its report.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the runlet test runner (later task)")
-)]
 pub(crate) mod assert;
-#[expect(dead_code, reason = "consumed by the runlet test runner (later task)")]
 pub(crate) mod file;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the runlet test runner (later task)")
-)]
 pub(crate) mod fixtures;
+pub(crate) mod report;
+pub(crate) mod runner;
 
 #[cfg(test)]
 mod assert_tests;
@@ -19,3 +12,5 @@ mod assert_tests;
 mod file_tests;
 #[cfg(test)]
 mod fixtures_tests;
+#[cfg(test)]
+mod runner_tests;

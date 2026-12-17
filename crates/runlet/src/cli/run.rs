@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::RunArgs;
 use super::envelope::{outcome_failed, outcome_json};
-use crate::boot::boot;
+use crate::boot::{Booted, boot};
 
 /// Boxed error type shared by the CLI entry points.
 type BoxError = Box<dyn Error + Send + Sync>;
@@ -53,6 +53,25 @@ fn read_context(source: Option<&str>) -> Result<String, BoxError> {
         Ok(_) => Err("context must be a JSON object".into()),
         Err(err) => Err(format!("context is not valid JSON: {err}").into()),
     }
+}
+
+/// Runs `invocation` on the booted host (synchronously, no tokio runtime) and returns the CLI
+/// envelope. A pre-execution failure (unknown key, shutting down) is an `Err` from the host; it
+/// becomes the same envelope shape as an in-execution engine error.
+pub(crate) fn execute(booted: &Booted, invocation: Invocation<'_>) -> Value {
+    let started = Instant::now();
+    let outcome = booted.host.run(invocation).unwrap_or_else(|err| Outcome {
+        result: ExecOutcome::Error(err),
+        effects: Vec::new(),
+        logs: Vec::new(),
+        metrics: ExecMetrics::default(),
+    });
+    outcome_json(
+        outcome,
+        started.elapsed().as_micros(),
+        booted.config.error_debug,
+        booted.config.timeout_retryable,
+    )
 }
 
 /// A target ending in `.js` / `.mjs` is a script file; anything else is a registry key.
@@ -99,21 +118,7 @@ pub(crate) fn run_command(args: &RunArgs, out: &mut dyn Write) -> Result<ExitCod
         invocation = invocation.default_currency(currency);
     }
 
-    let started = Instant::now();
-    // A pre-execution failure (unknown key, shutting down) is an `Err` from the host; it
-    // becomes the same envelope shape as an in-execution engine error.
-    let outcome = booted.host.run(invocation).unwrap_or_else(|err| Outcome {
-        result: ExecOutcome::Error(err),
-        effects: Vec::new(),
-        logs: Vec::new(),
-        metrics: ExecMetrics::default(),
-    });
-    let envelope = outcome_json(
-        outcome,
-        started.elapsed().as_micros(),
-        booted.config.error_debug,
-        booted.config.timeout_retryable,
-    );
+    let envelope = execute(&booted, invocation);
 
     serde_json::to_writer_pretty(&mut *out, &envelope)?;
     writeln!(out)?;

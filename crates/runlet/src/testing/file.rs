@@ -14,6 +14,10 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 /// The JSON field names a [`Case`] accepts (kept in step with the struct by the schema drift test).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the schema drift test reads it")
+)]
 pub(crate) const CASE_FIELDS: &[&str] = &[
     "name",
     "context",
@@ -106,7 +110,7 @@ pub(crate) struct Expect {
 }
 
 /// A canned HTTP exchange.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Fixture {
     /// Request matcher.
@@ -119,7 +123,7 @@ pub(crate) struct Fixture {
 }
 
 /// What a fixture matches.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FixtureRequest {
     /// HTTP method.
@@ -133,7 +137,7 @@ pub(crate) struct FixtureRequest {
 }
 
 /// A fixture's canned response.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FixtureResponse {
     /// Status code (default 200).

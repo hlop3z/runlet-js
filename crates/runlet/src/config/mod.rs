@@ -104,7 +104,6 @@ pub(crate) struct Config {
     /// Directory of `runlet test` case files (`*.json`); a file's key is its relative path
     /// without the extension. Default `tests`.
     #[serde(default = "default_tests_dir")]
-    #[expect(dead_code, reason = "consumed by the runlet test runner (later task)")]
     pub(crate) tests_dir: PathBuf,
 }
 

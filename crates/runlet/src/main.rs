@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use rustls::crypto::aws_lc_rs;
 use tokio::runtime::Builder;
 
-use crate::cli::{Command, RunArgs, USAGE, UsageError};
+use crate::cli::{Command, RunArgs, TestArgs, USAGE, UsageError};
 
 /// Use `mimalloc` as the global allocator for better small-allocation performance.
 /// `QuickJS` benefits significantly (~20-40%) from this via the `rust-alloc` feature.
@@ -82,10 +82,16 @@ fn run_script(args: &RunArgs) -> ExitCode {
     }
 }
 
-/// Placeholder for `test` until its implementation lands.
-fn not_yet_implemented(name: &str) -> ExitCode {
-    eprint_text(&format!("`runlet {name}` is not yet implemented"));
-    ExitCode::from(2)
+/// Runs `runlet test`: prints the report to stdout; usage/config/test-file errors exit `2`.
+fn run_tests(args: &TestArgs) -> ExitCode {
+    let mut stdout = io::stdout().lock();
+    match testing::runner::test_command(args, &mut stdout) {
+        Ok(code) => code,
+        Err(err) => {
+            eprint_text(&format!("Error: {err}"));
+            ExitCode::from(2)
+        }
+    }
 }
 
 /// Entry point: parse arguments, install the process-wide TLS provider, dispatch.
@@ -113,7 +119,7 @@ fn main() -> ExitCode {
     match command {
         Command::Serve { config } => run_serve(&config),
         Command::Run(run_args) => run_script(&run_args),
-        Command::Test(_) => not_yet_implemented("test"),
+        Command::Test(test_args) => run_tests(&test_args),
         Command::Help => {
             print_text(USAGE);
             ExitCode::SUCCESS
