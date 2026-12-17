@@ -113,10 +113,10 @@ error starting with `convert:`.
 | Method         | Gives you                                                     |
 | -------------- | ------------------------------------------------------------- |
 | `.to_minor()`  | integer cents for a payment API — `$("19.99","USD")` → `1999` |
-| `.format()`    | a display string — `"$19.99"`                                 |
+| `.format()`    | locale-neutral `CODE amount` — `"USD 19.99"` (no symbol)      |
 | `.amount()`    | the number **without** the currency, as a `Decimal`           |
 | `.currency()`  | the currency code — `"USD"`                                   |
-| `.to_string()` | the exact amount text — `"19.99"`                             |
+| `.to_string()` | the amount text, rounded and padded — `"19.99"`, `"5.00"`     |
 
 In `json(...)`, money turns into a **self-describing** object automatically — amount, currency,
 and currency-correct minor units:
@@ -129,6 +129,31 @@ function handler() {
 ```
 
 (For yen, `minor_units` is `1000` for ¥1000 — no phantom ×100.)
+
+Everything that leaves the sandbox (`.to_string()`, `.to_number()`, `.format()`, `json(...)`) is
+**rounded half-up to the currency's minor unit and padded** to exactly that many decimals: USD
+`"5.00"`, JPY `"500"`, BHD `"1.500"`. Internally the value stays exact — `.amount()` gives the full
+precision (`$("19.99").mul("1.075").amount()` is `21.48925`, while `.to_string()` is `"21.49"`), and
+comparing or de-duplicating still uses the exact amount. To show an amount without a currency code
+inside a script, use `m.to_string()` (`"21.49"`).
+
+### Showing money to people (frontend)
+
+`.format()` is deliberately plain: `"USD 21.49"`, with no symbol, grouping or locale. Localized
+display happens in the consumer (browser or Node) from the JSON, because the sandbox (QuickJS) has
+no `Intl`. Pass the **string** `amount` (it is exact, and `Intl.NumberFormat` accepts decimal
+strings) and the `currency`:
+
+```js
+// Frontend (browser / Node), with a runlet response field
+// total = { "amount": "21.49", "currency": "USD", "minor_units": 2149 }
+const fmt = (m, locale) =>
+  new Intl.NumberFormat(locale, { style: "currency", currency: m.currency }).format(m.amount);
+
+fmt(total, "en-US"); // "$21.49"
+fmt(total, "de-DE"); // "21,49 $"
+fmt(total, "en-CA"); // "US$21.49"
+```
 
 ## Compare two amounts
 
@@ -194,7 +219,8 @@ function handler(ctx) {
 
 - `$("19.99", "USD")` makes money; `$std.decimal("2.5")` makes a plain exact number.
 - Use **methods** (`.add .sub .mul .div .add_pct .allocate_to`), **not** `+ - * /`.
-- `.round("half_even")` for a ledger; `.to_minor()` for a payment API; `.format()` to show it.
+- `.round("half_even")` for a ledger; `.to_minor()` for a payment API; `.format()` for a plain
+  `"USD 21.49"` (use `Intl.NumberFormat` in your frontend for localized display).
 - In `json(...)`, money becomes `{ amount, currency, minor_units }` for free.
 
 > **Moving from the old `$`?** `$` used to be a plain decimal. That's now **`Decimal`**. And

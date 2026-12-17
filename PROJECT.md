@@ -246,6 +246,12 @@ A gateway in front owns identity, authz, quota, billing and log routing.
   ISO 4217 minor unit, never author-chosen. Arithmetic requires the same currency, with no
   implicit FX and no money×money. `allocate`/`split` use the largest-remainder method, sum
   exactly and break ties deterministically. Serializes as `{amount, currency, minor_units}`.
+  Outward-string invariant: `to_string`/`toString`/`to_number`/`toJSON.amount`/`format` all go
+  through one `outward(m)` (exact amount rounded `half_up` to the currency exponent, padded to
+  that many digits, `-0` unsigned); storage, arithmetic, `cmp`/`eq` and `__id_key` stay exact, so
+  `amount()` is the full-precision escape hatch. `format()` is `CODE amount` with no symbols by
+  design (locale display belongs to the consumer via `Intl.NumberFormat`; the sandbox has no
+  `Intl`); `half_up` output rounding is a convention.
   `convert(to, rate, mode?)` is the only cross-currency step: the caller supplies the rate
   (1 unit of this = `rate` units of `to`, > 0, string for exactness), the result rounds to `to`'s
   minor unit with `mode` (default `half_up`), and converting to the same currency throws. No FX

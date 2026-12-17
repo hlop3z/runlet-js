@@ -232,7 +232,7 @@ mod tests {
         // A money column sums to a money value (currency kept), not a bare Decimal, and never 0.
         assert_eq!(
             run_money(r#"list([{t:$("0.10","USD")},{t:$("0.20","USD")}]).sum("t").format()"#),
-            "$0.30"
+            "USD 0.30"
         );
         assert_eq!(
             run_money(r#"list([{t:$("0.10","USD")},{t:$("0.20","USD")}]).sum("t").currency()"#),
@@ -257,13 +257,13 @@ mod tests {
             run_money(
                 r#"var m=list([{t:$("5","USD")},{t:$("2","USD")}]).min("t");m.to_string()+" "+m.currency()"#
             ),
-            "2 USD"
+            "2.00 USD"
         );
         assert_eq!(
             run_money(
                 r#"var m=list([{t:$("5","USD")},{t:$("2","USD")}]).max("t");m.to_string()+" "+m.currency()"#
             ),
-            "5 USD"
+            "5.00 USD"
         );
     }
 
