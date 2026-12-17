@@ -100,7 +100,26 @@
 - [ ] **Step 5: Run tests** — `cargo test -p runlet-core --no-default-features` and `cargo test`.
   Expected: PASS, including `types_dts_is_up_to_date`.
 
-- [ ] **Step 6: Update `docs/05-decimal.md`, the tauri example comments, and `PROJECT.md`**
+- [ ] **Step 6: Document localized display with `Intl.NumberFormat` (user requirement).** In
+  `docs/05-decimal.md` add a "Showing money to people (frontend)" section, and a short pointer in
+  the README money section. It must say: the sandbox (QuickJS) has no `Intl`, so localized display
+  happens in the consumer (browser/Node) from the JSON; pass the **string** `amount` (exact,
+  `Intl.NumberFormat` accepts decimal strings) and the `currency`; and show this example verbatim:
+
+  ```js
+  // Frontend (browser / Node), with a runlet response field
+  // total = { "amount": "21.49", "currency": "USD", "minor_units": 2149 }
+  const fmt = (m, locale) =>
+    new Intl.NumberFormat(locale, { style: "currency", currency: m.currency }).format(m.amount);
+
+  fmt(total, "en-US"); // "$21.49"
+  fmt(total, "de-DE"); // "21,49 $"
+  fmt(total, "en-CA"); // "US$21.49"
+  ```
+
+  Also note: to show the amount without a code inside a script, use `m.to_string()` (`"21.49"`).
+
+- [ ] **Step 6b: Update the tauri example comments and `PROJECT.md`**
   (money bullet ~:244-251: add the outward-string invariant and "format() has no symbols by
   design: locale display belongs to the consumer; half_up output rounding is a convention").
 
