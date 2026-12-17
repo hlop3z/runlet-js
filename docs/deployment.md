@@ -73,7 +73,7 @@ These are the difference between "internal demo" and "safe to point traffic at."
   public ingress.
 
 **Currencies.** The ISO 4217 list is a built-in default that the operator can adjust without a
-rebuild: `"currencies": { "add": { "XTS": 2 }, "disable": ["VES"] }` (or `allow` for a strict
+rebuild: `"currencies": { "add": { "XTS": 2 } }` (or `allow` for a strict
 allowlist; `allow` and `disable` are mutually exclusive). Read at startup, so a change needs a
 restart, not a new image. A bad policy, or a `default_currency` outside the set, refuses to boot.
 

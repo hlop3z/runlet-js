@@ -276,7 +276,7 @@ data. Because the list changes (currencies are retired and added), the operator 
 `config.json`, with no rebuild:
 
 ```json
-"currencies": { "add": { "XTS": 2 }, "disable": ["VES"] }
+"currencies": { "add": { "XTS": 2 } }
 ```
 
 - `add`: map of uppercase 3-letter code to its minor-unit exponent (0-4); also overrides a
@@ -284,6 +284,7 @@ data. Because the list changes (currencies are retired and added), the operator 
 - `disable`: remove codes from the set (an unknown code is an error).
 - `allow`: keep only these codes (an unknown code, or an `add` code missing from `allow`, is an
   error).
+- A code named in both `add` and `disable` is a startup error.
 - `allow` and `disable` are mutually exclusive: setting both is a startup error. `disable` is
   usually the easier choice; `allow` suits a strict allowlist.
 

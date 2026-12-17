@@ -10,9 +10,10 @@
 //! cascade to fall back on. `None`/empty leaves the fallback unset, so a currency-less `$("19.99")`
 //! throws a plain-language error.
 
-use std::error::Error;
-
+#[cfg(test)]
 use rquickjs::{Ctx, Value as JsValue};
+#[cfg(test)]
+use std::error::Error;
 
 /// JS wrapper — `src/js/money.js` (a function body) called with the compiled-in ISO 4217 defaults
 /// from `src/js/iso4217.json`, both spliced at compile time so the table has a single source and is
@@ -28,13 +29,16 @@ pub(crate) const MONEY_WRAPPER: &str = concat!(
 
 /// Injects `$std.money` (mirrored to the `$` global). Must run after [`crate::decimal::inject_decimal`].
 ///
+/// Uses the built-in ISO 4217 defaults (no operator table), for the crate's unit-test harness.
+///
 /// `default_currency` is the resolved cascade fallback (`config.currency` else operator default);
 /// `None` leaves `__default_currency` empty so an unspecified-currency construction throws.
 ///
 /// # Errors
 ///
 /// Returns an error if setting the global or JS eval fails.
-pub fn inject_money(
+#[cfg(test)]
+pub(crate) fn inject_money(
     qctx: &Ctx<'_>,
     default_currency: Option<&str>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {

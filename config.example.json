@@ -15,5 +15,5 @@
   },
   "scripts_dir": "scripts",
   "tests_dir": "tests",
-  "currencies": { "add": { "XTS": 2 }, "disable": ["VES"] }
+  "currencies": { "add": { "XTS": 2 } }
 }

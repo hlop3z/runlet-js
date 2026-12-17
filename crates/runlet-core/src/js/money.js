@@ -9,11 +9,10 @@
   // ---- ISO 4217 minor-unit exponents ------------------------------------
   // "Name the currency, get its decimal places." The table maps code -> exponent and is the
   // validation set: a code absent from it throws (unknown currency), never silently defaults.
-  // The host may override it per run via `globalThis.__currency_table` (a JSON string);
-  // otherwise the compiled-in ISO 4217 defaults (ISO4217_DEFAULTS) apply.
-  var TABLE = globalThis.__currency_table
-    ? JSON.parse(globalThis.__currency_table)
-    : ISO4217_DEFAULTS;
+  // The host may override it per run via `globalThis.__currency_table` (a frozen object defined
+  // non-writable/non-configurable before the script runs, or null); otherwise the compiled-in
+  // ISO 4217 defaults (ISO4217_DEFAULTS) apply.
+  var TABLE = globalThis.__currency_table || ISO4217_DEFAULTS;
 
   function exponentOf(cur) {
     if (!Object.prototype.hasOwnProperty.call(TABLE, cur)) {

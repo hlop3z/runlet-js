@@ -422,12 +422,52 @@ fn money_uses_configured_table() {
         "EUR not in table: {out}"
     );
     let out = run_script_with_table(
-        "function handler() { return json({ x: $(1, 'EUR').to_string() }); }",
+        "function handler() { return json({ x: $('1', 'EUR').to_string() }); }",
         None,
         None,
     );
+    assert!(out.contains("\"x\":\"1.00\""), "defaults allow EUR: {out}");
+}
+
+/// Top-level handler code that tries to replace or create `__currency_table` (assignment,
+/// `defineProperty`, `delete`) must not change the operator's table, configured or not.
+const TAMPER: &str = "try { globalThis.__currency_table = '{\"ZZZ\":9,\"USD\":0}'; } catch (e) {} \
+    try { Object.defineProperty(globalThis, '__currency_table', \
+        { value: { ZZZ: 9, USD: 0 }, configurable: true }); } catch (e) {} \
+    try { delete globalThis.__currency_table; } catch (e) {} \
+    function handler() { var r = {}; \
+        try { r.zzz = $(1, 'ZZZ').to_string(); } catch (e) { r.zzz = String(e.message); } \
+        try { r.eur = $(1, 'EUR').to_string(); } catch (e) { r.eur = String(e.message); } \
+        r.usd = $('1.555', 'USD').to_string(); \
+        return json(r); }";
+
+#[test]
+fn script_cannot_override_unconfigured_table() {
+    let out = run_script_with_table(TAMPER, None, None);
     assert!(
-        !out.contains("unknown currency"),
-        "defaults allow EUR: {out}"
+        out.contains("unknown currency: ZZZ"),
+        "ZZZ stays unknown: {out}"
+    );
+    assert!(
+        out.contains("\"usd\":\"1.56\""),
+        "USD stays 2 digits: {out}"
+    );
+    assert!(out.contains("\"eur\":\"1.00\""), "defaults intact: {out}");
+}
+
+#[test]
+fn script_cannot_override_configured_table() {
+    let out = run_script_with_table(TAMPER, None, Some(r#"{"USD":2}"#));
+    assert!(
+        out.contains("unknown currency: ZZZ"),
+        "ZZZ stays unknown: {out}"
+    );
+    assert!(
+        out.contains("unknown currency: EUR"),
+        "EUR stays unknown: {out}"
+    );
+    assert!(
+        out.contains("\"usd\":\"1.56\""),
+        "USD stays 2 digits: {out}"
     );
 }

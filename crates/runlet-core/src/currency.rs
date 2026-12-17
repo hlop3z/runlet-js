@@ -111,6 +111,11 @@ impl CurrencyConfig {
                 return Err(format!("unknown currency `{code}` in `{mode}`"));
             }
         }
+        if let Some(disable) = &self.disable
+            && let Some(code) = self.add.keys().find(|code| disable.contains(code))
+        {
+            return Err(format!("`{code}` is in both `add` and `disable`"));
+        }
         if let Some(allow) = &self.allow {
             if let Some(code) = self.add.keys().find(|code| !allow.contains(code)) {
                 return Err(format!("`{code}` is in `add` but not in `allow`"));
@@ -221,6 +226,14 @@ mod tests {
         assert_eq!(
             err_of(r#"{"add":{"XTS":3},"allow":["USD"]}"#),
             "currencies: `XTS` is in `add` but not in `allow`"
+        );
+    }
+
+    #[test]
+    fn resolve_rejects_add_and_disable_same_code() {
+        assert_eq!(
+            err_of(r#"{"add":{"XTS":3},"disable":["XTS"]}"#),
+            "currencies: `XTS` is in both `add` and `disable`"
         );
     }
 

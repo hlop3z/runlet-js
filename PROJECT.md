@@ -242,7 +242,8 @@ A gateway in front owns identity, authz, quota, billing and log routing.
   `floor`; an unknown mode throws. Panic-free (checked math gives catchable errors). Serializes
   to an exact string. The camelCase names throw.
 - **currency data:** built-in ISO 4217 defaults plus the operator `currencies` block (`add`,
-  and one of `allow`/`disable`; both together is a startup error, so there is no precedence).
+  and one of `allow`/`disable`; both together is a startup error, so there is no precedence; a code in both `add` and
+  `disable` is also a startup error).
   Resolved once in `Config::load`, which also checks `default_currency` (uppercased) is in the
   effective set; `boot` hands the table to `HostSettings.currencies`. runlet ships no locale or
   symbol data. A per-request `config.currency` is not validated by the handler (design call).
@@ -478,8 +479,8 @@ re-proposes them without knowing why they went.
   validators are permanent non-goals because the data rots.
 
 - **Operator-owned currencies (2026-12-17):** the currency list is volatile reference data (ISO
-  4217 Amendment 180 retired BGN/ANG-era entries and added XCG), so it lives in operator config
-  (`currencies`: `add`/`allow`/`disable`) over built-in defaults, not in the binary alone. Same
+  4217 Amendment 180 moved BGN to List Three, effective 2026-01-01; XCG replaced ANG in 2025), so
+  it lives in operator config (`currencies`: `add`/`allow`/`disable`) over built-in defaults, not in the binary alone. Same
   no-volatile-data principle as the value-util stability filter.
 
 ### Reversed (history — do not re-propose without new reasons)
