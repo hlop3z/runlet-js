@@ -42,7 +42,7 @@ function handler(ctx) {
     {
       total: total.to_string(),   // "324.75"  (amount only)
       minor: total.to_minor(),    // 32475     (integer cents — safe to store/transmit)
-      display: total.format()     // "$324.75" (currency-formatted for display)
+      display: total.format()     // "USD 324.75" (CODE amount; localize in your frontend)
     },
     null
   );

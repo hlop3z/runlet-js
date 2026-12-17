@@ -258,11 +258,16 @@ function handler(ctx) {
   // split:      allocate(weights) allocate_to(n) split(n)   (largest-remainder, sums exactly)
   // compare:    cmp eq lt lte gt gte is_zero is_negative is_positive
   // convert:    convert(to, rate, mode?)  (you supply the rate: 1 this = rate `to`; no FX data ships)
-  // out:        to_minor() (integer cents) · amount()→Decimal · currency() · format() · to_string()
+  // out:        to_minor() (integer cents) · amount()→Decimal (exact) · currency()
+  //             format() → "USD 108.25" · to_string() → "108.25" (rounded half-up, padded to the minor unit)
   return json({ total: gross, cents: gross.to_minor() }, null);
   // json → { "total": { "amount": "108.25", "currency": "USD", "minor_units": 10825 }, "cents": 10825 }
 }
 ```
+
+Localized display (`$108.25`, `108,25 $`) is your frontend's job: the sandbox has no `Intl`, so feed
+the JSON `amount` string and `currency` to `Intl.NumberFormat` — see
+[docs/05-decimal.md](docs/05-decimal.md#showing-money-to-people-frontend).
 
 **`Decimal`** is for non-money numbers (quantities, rates, ratios): `add sub mul div neg abs`,
 `round(places, mode)`, `round_to(step, mode)`, `pct(p)`, `clamp(lo, hi)`, `min max`, the same

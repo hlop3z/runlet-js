@@ -38,12 +38,6 @@
     "WST", "XAF", "XCD", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG",
   ].forEach(function (code) { KNOWN[code] = true; });
 
-  var SYMBOL = {
-    USD: "$", EUR: "€", GBP: "£", JPY: "¥", CNY: "¥",
-    INR: "₹", KRW: "₩", BRL: "R$", RUB: "₽", AUD: "$",
-    CAD: "$", NZD: "$", HKD: "$", SGD: "$", MXN: "$",
-  };
-
   function exponentOf(cur) {
     if (!KNOWN[cur]) throw new Error("unknown currency: " + cur);
     var e = EXP[cur];
@@ -190,17 +184,28 @@
   };
   Money.prototype.amount = function () { return D(this.a); }; // currency-less Decimal
   Money.prototype.currency = function () { return this.c; };
-  Money.prototype.format = function () {
-    var sym = SYMBOL[this.c];
-    var shown = D(this.a).round(exponentOf(this.c)).toString();
-    return sym ? sym + shown : this.c + " " + shown;
-  };
-  Money.prototype.to_string = function () { return this.a; };
-  Money.prototype.toString = function () { return this.a; };
-  Money.prototype.to_number = function () { return Number(this.a); };
+  // Outward canonical string: the exact amount rounded half-up to the currency minor unit and
+  // padded to exactly that many fraction digits ("21.49", "5.00", "500", "1.500"). Every
+  // outward surface (to_string, to_number, toJSON, format) uses it; storage, arithmetic,
+  // comparison and identity keep the exact amount.
+  function outward(m) {
+    var e = exponentOf(m.c);
+    var r = D(m.a).round(e, "half_up");
+    var s = r.toString();
+    if (/^-0(\.0+)?$/.test(s)) s = s.slice(1); // a negative that rounds to zero is unsigned
+    var parts = s.split(".");
+    var frac = parts[1] || "";
+    while (frac.length < e) frac += "0";
+    return e === 0 ? parts[0] : parts[0] + "." + frac;
+  }
+  // Locale-neutral "CODE amount" (no symbol, no grouping); localize in the consumer.
+  Money.prototype.format = function () { return this.c + " " + outward(this); };
+  Money.prototype.to_string = function () { return outward(this); };
+  Money.prototype.toString = function () { return outward(this); };
+  Money.prototype.to_number = function () { return Number(outward(this)); };
   // Always self-describing: json()/JSON.stringify emit { amount, currency, minor_units }.
   Money.prototype.toJSON = function () {
-    return { amount: this.a, currency: this.c, minor_units: this.to_minor() };
+    return { amount: outward(this), currency: this.c, minor_units: this.to_minor() };
   };
 
   // Internal interop hooks the `list` verbs read (not author-facing, absent from base.d.ts):

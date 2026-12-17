@@ -87,7 +87,7 @@ fn money_invoice_with_tax() {
     assert!(out.contains("\"gross\":\"108.25\""), "{out}");
     assert!(out.contains("\"alias\":true"), "{out}");
     assert!(out.contains("\"minor\":10825"), "{out}");
-    assert!(out.contains("\"fmt\":\"$108.25\""), "{out}");
+    assert!(out.contains("\"fmt\":\"USD 108.25\""), "{out}");
 }
 
 /// A refund split: penny-safe allocation whose shares sum to the total exactly.
@@ -221,7 +221,7 @@ fn money_convert() {
     assert!(ok.contains("\"jpy\":\"15746\""), "{ok}");
     assert!(ok.contains("\"bhd\":\"37.605\""), "{ok}");
     assert!(ok.contains("\"down\":\"0.02\""), "{ok}");
-    assert!(ok.contains("\"dec\":\"5.0\""), "{ok}");
+    assert!(ok.contains("\"dec\":\"5.00\""), "{ok}");
 
     let cases = [
         ("convert('USD','1')", "convert: already USD"),
@@ -266,4 +266,106 @@ fn money_convert() {
             "{call} -> {msg}: {out}"
         );
     }
+}
+
+/// Outward strings round half-up to the currency minor unit and pad; `amount()` stays exact.
+#[test]
+fn money_outward_rounds_half_up() {
+    let out = run_script(
+        "function handler() { const t = $('19.99').mul('1.075'); \
+           return json({ s: t.to_string(), j: t, n: t.to_number(), exact: t.amount().toString(), \
+             pad: $('5.000').to_string(), tie: $('0.005').to_string(), int: $(5).to_string() }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"s\":\"21.49\""), "{out}");
+    assert!(
+        out.contains("\"j\":{\"amount\":\"21.49\",\"currency\":\"USD\",\"minor_units\":2149}"),
+        "{out}"
+    );
+    assert!(out.contains("\"n\":21.49"), "{out}");
+    assert!(out.contains("\"exact\":\"21.48925\""), "{out}");
+    assert!(out.contains("\"pad\":\"5.00\""), "{out}");
+    assert!(out.contains("\"tie\":\"0.01\""), "{out}");
+    assert!(out.contains("\"int\":\"5.00\""), "{out}");
+}
+
+/// Negatives keep their sign; a negative that rounds to zero is unsigned.
+#[test]
+fn money_outward_signs() {
+    let out = run_script(
+        "function handler() { const z = $('-0.004'); \
+           return json({ neg: $('-3.1').to_string(), z: z.to_string(), zm: z.to_minor(), \
+             zf: z.format() }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"neg\":\"-3.10\""), "{out}");
+    assert!(out.contains("\"z\":\"0.00\""), "{out}");
+    assert!(out.contains("\"zm\":0"), "{out}");
+    assert!(out.contains("\"zf\":\"USD 0.00\""), "{out}");
+}
+
+/// Ties round half-up (away from zero for negatives) at the minor unit.
+#[test]
+fn money_outward_ties_are_half_up() {
+    let out = run_script(
+        "function handler() { return json({ n: $('-0.005','USD').to_string(), \
+           j: $('500.5','JPY').to_string() }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"n\":\"-0.01\""), "{out}");
+    assert!(out.contains("\"j\":\"501\""), "{out}");
+}
+
+/// Padding follows the ISO 4217 exponent: 0, 3 and 4 places.
+#[test]
+fn money_outward_exponents() {
+    let out = run_script(
+        "function handler() { return json({ \
+           jpy: $('500.4','JPY').to_string(), jf: $('500.4','JPY').format(), \
+           bhd: $('1.5','BHD').to_string(), clf: $('1','CLF').to_string() }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"jpy\":\"500\""), "{out}");
+    assert!(out.contains("\"jf\":\"JPY 500\""), "{out}");
+    assert!(out.contains("\"bhd\":\"1.500\""), "{out}");
+    assert!(out.contains("\"clf\":\"1.0000\""), "{out}");
+}
+
+/// `format()` is `CODE amount`: no symbol, no grouping, no locale.
+#[test]
+fn money_format_is_locale_neutral() {
+    let out = run_script(
+        "function handler() { return json({ \
+           a: $('21.48925').format(), b: $('1234567.5','EUR').format(), c: $(5,'CAD').format() }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"a\":\"USD 21.49\""), "{out}");
+    assert!(out.contains("\"b\":\"EUR 1234567.50\""), "{out}");
+    assert!(out.contains("\"c\":\"CAD 5.00\""), "{out}");
+}
+
+/// Coercion and container serialization all use the outward string.
+#[test]
+fn money_outward_in_containers() {
+    let out = run_script(
+        "function handler() { return json({ cat: '' + $('1.5'), arr: json([$('1.5')]), \
+           dict: json($std.dict({p: $('2')})) }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"cat\":\"1.50\""), "{out}");
+    assert!(out.contains(r#"\"amount\":\"1.50\""#), "{out}");
+    assert!(out.contains(r#"\"amount\":\"2.00\""#), "{out}");
+}
+
+/// Identity and equality stay exact even though output is rounded.
+#[test]
+fn money_identity_stays_exact() {
+    let out = run_script(
+        "function handler() { return json({ \
+           n: $std.list([$('21.48925'), $('21.49')]).unique().len(), \
+           eq: $('21.48925').eq($('21.49')) }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"n\":2"), "{out}");
+    assert!(out.contains("\"eq\":false"), "{out}");
 }

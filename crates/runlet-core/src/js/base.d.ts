@@ -214,7 +214,7 @@ type CurrencyCode = string;
 
 /** The self-describing shape a {@link Money} serializes to in {@link json} / `JSON.stringify`. */
 interface MoneyJSON {
-  /** The exact amount as a decimal string (e.g. `"19.99"`). */
+  /** The amount rounded half-up and padded to the currency's minor unit (e.g. `"19.99"`, `"5.00"`, JPY `"500"`). Use `amount()` for full precision. */
   amount: string;
   /** The ISO 4217 currency code. */
   currency: CurrencyCode;
@@ -297,13 +297,13 @@ interface Money {
   amount(): Decimal;
   /** The ISO 4217 currency code. */
   currency(): CurrencyCode;
-  /** A human display string (e.g. `"$19.99"`). */
+  /** Locale-neutral `CODE amount`, padded to the ISO 4217 minor unit, e.g. `"USD 5.00"`; localize in your frontend (e.g. `Intl.NumberFormat`). */
   format(): string;
-  /** The exact amount string, currency omitted (e.g. `"19.99"`). */
+  /** The amount rounded half-up and padded to the currency's minor unit, currency omitted (e.g. `"19.99"`); use `amount()` for full precision. */
   to_string(): string;
-  /** Same as {@link to_string} — the amount only. */
+  /** Same as {@link to_string} (rounded half-up, padded to the minor unit). */
   toString(): string;
-  /** The amount as a lossy JS `number`. */
+  /** The amount (rounded half-up to the minor unit) as a lossy JS `number`; use `amount()` for full precision. */
   to_number(): number;
   /** Serializes as {@link MoneyJSON} inside {@link json} / `JSON.stringify`. */
   toJSON(): MoneyJSON;
