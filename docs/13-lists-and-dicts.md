@@ -92,7 +92,7 @@ The result type follows the column:
 
 ```js
 var cart = [{ price: $("0.10", "USD") }, { price: $("0.20", "USD") }];
-$std.list(cart).sum("price").format(); // "$0.30"  — a money value, not a bare number
+$std.list(cart).sum("price").format(); // "USD 0.30"  — a money value, not a bare number
 ```
 
 - `sum` → a `Decimal` or `money` (empty column → `$std.decimal(0)`)
