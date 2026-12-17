@@ -279,7 +279,7 @@ def test_datetime(t: Runner):
     # Timezone view — the boundary is computed in Tokyo; the canonical instant is preserved.
     t.test("timezone boundary in zone",
            h("var d = $std.datetime.parse('2026-07-15T12:00:00Z'); var tk = d.in_zone('Asia/Tokyo'); return json({preserved: tk.epoch_ms()===d.epoch_ms(), hour: tk.hour(), start: tk.start_of('month').iso()}, null);"),
-           lambda r: r["data"]["preserved"] is True and r["data"]["hour"] == 21 and r["data"]["start"] == "2026-07-01T00:00:00+09:00")
+           lambda r: r["data"]["preserved"] is True and r["data"]["hour"] == 21 and r["data"]["start"] == "2026-07-01T00:00:00+09:00[Asia/Tokyo]")
     t.test("unknown zone throws",
            h("try { $std.datetime.parse('2026-07-10T00:00:00Z').in_zone('Mars/Phobos'); return json(null,'no throw'); } catch(e){ return json({caught:true}, null); }"),
            lambda r: r["data"] == {"caught": True})

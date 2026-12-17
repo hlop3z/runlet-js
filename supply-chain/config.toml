@@ -430,6 +430,10 @@ criteria = "safe-to-deploy"
 version = "0.5.18"
 criteria = "safe-to-deploy"
 
+[[exemptions.regex]]
+version = "1.13.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.regex-automata]]
 version = "0.4.19"
 criteria = "safe-to-deploy"

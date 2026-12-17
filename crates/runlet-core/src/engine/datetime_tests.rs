@@ -88,11 +88,11 @@ fn locale_strings_are_not_guessed() {
     assert!(out.contains("\"caught\":true"), "{out}");
 }
 
-/// `parse` accepts exactly RFC 3339 `date-time` (any of `T`/`t`/space, `Z`/`z`/offset, optional
-/// fraction) or a bare date; jiff's wider Temporal grammar (no seconds, no offset, `[zone]`
-/// annotations, expanded years) is rejected.
+/// The input profile: RFC 3339 (any of `T`/`t`/space, `Z`/`z`/offset, optional fraction), ISO 8601
+/// basic format and `,` decimal sign, and bare dates. Reduced precision, offset-less date-times,
+/// expanded years, week/ordinal dates and mixed basic/extended strings are rejected.
 #[test]
-fn parse_is_strict_rfc3339() {
+fn parse_profile_rfc3339_and_iso8601() {
     let out = run_script(
         "function handler() { \
                const ok = (s) => { try { return $std.datetime.parse(s).epoch_ms(); } \
@@ -100,20 +100,107 @@ fn parse_is_strict_rfc3339() {
                return json({ \
                  space: ok('2026-07-10 13:30:00Z'), lower: ok('2026-07-10t13:30:00z'), \
                  offset: ok('2026-07-10T19:00:00+05:30'), frac: ok('2026-07-10T13:30:00.250Z'), \
+                 comma: ok('2026-07-10T13:30:00,25Z'), hourOffset: ok('2026-07-10T15:30:00+02'), \
+                 longFrac: ok('2026-07-10T13:30:00.2509999999Z'), \
+                 basic: ok('20260710T153000+0200'), basicDate: ok('20260710'), \
                  noSeconds: ok('2026-07-10T13:30Z'), noOffset: ok('2026-07-10T13:30:00'), \
-                 annotated: ok('2026-07-10T13:30:00Z[Europe/Paris]'), \
-                 expanded: ok('+002026-07-10T13:30:00Z'), badDate: ok('2026-02-30') }); }",
+                 expanded: ok('+002026-07-10T13:30:00Z'), badDate: ok('2026-02-30'), \
+                 week: ok('2026-W28-5'), ordinal: ok('2026-191'), \
+                 mixedTime: ok('2026-07-10T133000Z'), mixedOffset: ok('2026-07-10T13:30:00+0200'), \
+                 basicSuffix: ok('20260710T133000Z[Europe/Paris]') }); }",
     );
     for want in [
         "\"space\":1783690200000",
         "\"lower\":1783690200000",
         "\"offset\":1783690200000",
         "\"frac\":1783690200250",
+        "\"comma\":1783690200250",
+        "\"hourOffset\":1783690200000",
+        "\"longFrac\":1783690200250",
+        "\"basic\":1783690200000",
+        "\"basicDate\":1783641600000",
         "\"noSeconds\":\"ERR\"",
         "\"noOffset\":\"ERR\"",
-        "\"annotated\":\"ERR\"",
         "\"expanded\":\"ERR\"",
         "\"badDate\":\"ERR\"",
+        "\"week\":\"ERR\"",
+        "\"ordinal\":\"ERR\"",
+        "\"mixedTime\":\"ERR\"",
+        "\"mixedOffset\":\"ERR\"",
+        "\"basicSuffix\":\"ERR\"",
+    ] {
+        assert!(out.contains(want), "missing {want}: {out}");
+    }
+}
+
+/// RFC 9557: a `[zone]` suffix restores the zoned view; an offset that disagrees with the zone is
+/// rejected (strict, critical or not), except `Z`/`-00:00` (local offset unknown); a critical
+/// unknown tag is rejected, an elective one ignored; numeric-offset suffixes are rejected. A zoned
+/// value serializes (iso/JSON) with its suffix and round-trips losslessly.
+#[test]
+fn rfc9557_zone_suffix() {
+    let out = run_script(
+        "function handler() { \
+               const D = $std.datetime; \
+               const p = (s) => { try { return D.parse(s).iso(); } catch (e) { return 'ERR'; } }; \
+               const z = D.parse('2026-07-10T13:30:00Z').in_zone('Europe/Paris'); \
+               return json({ \
+                 consistent: p('2026-07-10T15:30:00+02:00[Europe/Paris]'), \
+                 conflict: p('2026-07-10T15:30:00+01:00[Europe/Paris]'), \
+                 criticalConflict: p('2026-07-10T15:30:00+01:00[!Europe/Paris]'), \
+                 zulu: p('2026-07-10T13:30:00Z[Europe/Paris]'), \
+                 unknownOffset: p('2026-07-10T13:30:00-00:00[Europe/Paris]'), \
+                 utcOffset: p('2026-07-10T13:30:00+00:00[Europe/Paris]'), \
+                 numeric: p('2026-07-10T15:30:00+02:00[+02:00]'), \
+                 criticalTag: p('2026-07-10T15:30:00+02:00[Europe/Paris][!x-foo=bar]'), \
+                 electiveTag: p('2026-07-10T15:30:00+02:00[Europe/Paris][x-foo=bar]'), \
+                 json: JSON.parse(JSON.stringify({ z: z })).z, \
+                 roundTrip: D.parse(JSON.parse(JSON.stringify(z))).zone }); }",
+    );
+    let paris = "\"2026-07-10T15:30:00+02:00[Europe/Paris]\"";
+    for want in [
+        format!("\"consistent\":{paris}"),
+        "\"conflict\":\"ERR\"".to_owned(),
+        "\"criticalConflict\":\"ERR\"".to_owned(),
+        format!("\"zulu\":{paris}"),
+        format!("\"unknownOffset\":{paris}"),
+        "\"utcOffset\":\"ERR\"".to_owned(),
+        "\"numeric\":\"ERR\"".to_owned(),
+        "\"criticalTag\":\"ERR\"".to_owned(),
+        format!("\"electiveTag\":{paris}"),
+        format!("\"json\":{paris}"),
+        "\"roundTrip\":\"Europe/Paris\"".to_owned(),
+    ] {
+        assert!(out.contains(&want), "missing {want}: {out}");
+    }
+}
+
+/// Arithmetic on a zoned view follows the local calendar (ISO 8601 / RFC 5545, as Temporal):
+/// calendar units keep wall-clock time across DST, clock units are exact, end-of-month clamps in
+/// the local calendar, a result in a gap moves forward and one in a fold takes the earlier instant.
+#[test]
+fn zoned_arithmetic_follows_local_calendar() {
+    let out = run_script(
+        "function handler() { \
+               const D = $std.datetime; \
+               const paris = D.parse('2026-03-28T01:30:00+01:00[Europe/Paris]'); \
+               const tokyo = D.parse('2026-01-31T08:00:00+09:00[Asia/Tokyo]'); \
+               const ny = (s) => D.parse(s + '[America/New_York]'); \
+               return json({ \
+                 days: paris.add({ days: 2 }).iso(), \
+                 hours: paris.add({ hours: 48 }).iso(), \
+                 tokyoMonth: tokyo.add({ months: 1 }).iso(), \
+                 gap: ny('2026-03-07T02:30:00-05:00').add({ days: 1 }).iso(), \
+                 fold: ny('2026-10-31T01:30:00-04:00').add({ days: 1 }).iso(), \
+                 laterFold: ny('2026-11-01T01:30:00-05:00').add({ hours: 0 }).iso() }); }",
+    );
+    for want in [
+        "\"days\":\"2026-03-30T01:30:00+02:00[Europe/Paris]\"",
+        "\"hours\":\"2026-03-30T02:30:00+02:00[Europe/Paris]\"",
+        "\"tokyoMonth\":\"2026-02-28T08:00:00+09:00[Asia/Tokyo]\"",
+        "\"gap\":\"2026-03-08T03:30:00-04:00[America/New_York]\"",
+        "\"fold\":\"2026-11-01T01:30:00-04:00[America/New_York]\"",
+        "\"laterFold\":\"2026-11-01T01:30:00-05:00[America/New_York]\"",
     ] {
         assert!(out.contains(want), "missing {want}: {out}");
     }
@@ -163,7 +250,7 @@ fn end_of_time_sentinel_is_representable() {
         "\"built\":\"9999-12-31T00:00:00Z\"",
         "\"yearEnd\":\"9999-12-31T23:59:59.999Z\"",
         "\"fromMs\":\"9999-12-31T23:59:59.999Z\"",
-        "\"nyView\":\"9999-12-31T18:00:00-05:00\"",
+        "\"nyView\":\"9999-12-31T18:00:00-05:00[America/New_York]\"",
         "\"min\":-62135596800000",
         "\"past\":\"threw\"",
     ] {
@@ -184,11 +271,11 @@ fn zone_names_are_case_sensitive_with_hint() {
     );
     assert!(out.contains("did you mean 'Asia/Tokyo'?"), "{out}");
     assert!(
-        out.contains("\"link\":\"2025-12-31T19:00:00-05:00\""),
+        out.contains("\"link\":\"2025-12-31T19:00:00-05:00[US/Eastern]\""),
         "{out}"
     );
     assert!(
-        out.contains("\"utc\":\"2026-01-01T00:00:00+00:00\""),
+        out.contains("\"utc\":\"2026-01-01T00:00:00+00:00[UTC]\""),
         "{out}"
     );
 }
@@ -305,7 +392,7 @@ fn difference() {
 }
 
 /// Timezone view: components resolve in-zone, the canonical instant is preserved, boundaries are
-/// computed in the zone, and `iso()` renders the zone offset.
+/// computed in the zone, and `iso()` renders the zone offset plus its RFC 9557 `[zone]` suffix.
 #[test]
 fn timezone_view() {
     let out = run_script(
@@ -326,7 +413,7 @@ fn timezone_view() {
     );
     assert!(out.contains("\"day\":15"), "{out}");
     assert!(
-        out.contains("\"monthStart\":\"2026-07-01T00:00:00+09:00\""),
+        out.contains("\"monthStart\":\"2026-07-01T00:00:00+09:00[Asia/Tokyo]\""),
         "month start computed + rendered in Tokyo: {out}"
     );
 }

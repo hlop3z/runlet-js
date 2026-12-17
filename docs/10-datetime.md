@@ -20,10 +20,37 @@ var built = $std.datetime.from({ year: 2026, month: 7, day: 10 }); // from parts
 $std.datetime("2026-07-10T13:30:00Z"); // calling $std.datetime(x) is the same as .parse(x)
 ```
 
-`parse` understands ISO 8601 / RFC 3339 (with or without a timezone), a plain `YYYY-MM-DD`,
-or epoch millis — and always stores a **UTC instant** inside. It will **not** guess a
+`parse` takes standard date strings (exact rules in [What `parse` accepts](#what-parse-accepts))
+or epoch millis, and always stores a **UTC instant** inside. It will **not** guess a
 `07/10/2026`-style string (is that July 10th or October 7th? nobody agrees) — that throws, on
-purpose, so you never get a silent wrong answer.
+purpose, so you never get a silent wrong answer. Supported years are **0000–9999** (RFC 3339's
+range), including the "no end date" sentinel `9999-12-31T23:59:59.999Z`.
+
+### What `parse` accepts
+
+| Form | Standard | Examples |
+|---|---|---|
+| Date | ISO 8601 complete calendar date | `2026-07-10`, `20260710` (midnight UTC) |
+| Date-time | RFC 3339 | `2026-07-10T13:30:00Z`, `2026-07-10 13:30:00.25+05:30`, `…t…z` |
+| Date-time | ISO 8601 extended additions | `,` decimal sign `13:30:00,25Z`; hour-only offset `+02` |
+| Date-time | ISO 8601 basic format | `20260710T133000Z`, `20260710T153000+0200`, `…+02` |
+| Zoned date-time | RFC 9557 | `2026-07-10T15:30:00+02:00[Europe/Paris]` |
+
+Rules:
+
+- A date-time **must** carry an offset (`Z` or `±HH:MM`); without one the instant is ambiguous,
+  so `2026-07-10T13:30:00` throws.
+- One format per string: mixing basic and extended (`2026-07-10T133000Z`) throws, as ISO 8601
+  requires. Reduced precision (`2026-07`, `13:30`), week dates (`2026-W28-5`), ordinal dates
+  (`2026-191`) and expanded years (`+002026-…`) throw.
+- Fractions may have any number of digits; values are kept to the **millisecond** (finer digits
+  truncate). A leap second `:60` reads as `:59`, as `java.time` and Temporal do.
+- RFC 9557 `[Zone]` suffix (extended format only): the value comes back as a **view** in that
+  zone. The offset must match the zone at that moment, or it throws — whether or not the zone is
+  marked critical (`[!Zone]`). `Z` and `-00:00` mean "local offset unknown", so they never
+  conflict. An unknown **critical** tag (`[!x-foo=bar]`) throws; an unknown elective tag is
+  ignored. Numeric suffixes (`[+02:00]`) throw — a view is always an IANA zone. Zone names are
+  case-sensitive (`Europe/Paris`, not `europe/paris`).
 
 > ⏱️ `$std.datetime.now()` is the one part that's turned **off** in the "deterministic" mode (where
 > the same input must always give the same answer). Everything else keeps working — you just
@@ -70,6 +97,18 @@ of February**, not an imaginary Feb 31:
 
 ```js
 $std.datetime.from({ year: 2026, month: 1, day: 31 }).add({ months: 1 }).day(); // 28
+```
+
+On a timezone **view**, `years`/`months`/`weeks`/`days` move along that zone's **local calendar**
+and keep the wall-clock time — "tomorrow at 09:00" stays 09:00 across a daylight-saving change —
+while `hours`/`minutes`/`seconds`/`ms` are exact elapsed time (ISO 8601 / RFC 5545 semantics, as
+in JavaScript's Temporal). If the result lands in a skipped hour it moves forward past the gap;
+if it lands in a repeated hour it takes the earlier one.
+
+```js
+var paris = $std.datetime.parse("2026-03-28T09:00:00+01:00[Europe/Paris]");
+paris.add({ days: 1 }).iso(); // "2026-03-29T09:00:00+02:00[Europe/Paris]"  (same wall clock)
+paris.add({ hours: 24 }).iso(); // "2026-03-29T10:00:00+02:00[Europe/Paris]" (exactly 24h later)
 ```
 
 ### Snap to the start or end of a period
@@ -124,12 +163,15 @@ tokyo.epoch_ms() === d.epoch_ms(); // true — it's the SAME moment, just read i
 d.in_zone("America/New_York").end_of("month").iso();
 ```
 
-A timezone name it doesn't recognize throws, so typos surface immediately.
+A timezone name it doesn't recognize throws, so typos surface immediately. Names are
+case-sensitive: `asia/tokyo` throws with a hint (`did you mean 'Asia/Tokyo'?`), because the name
+travels into your output and other systems (Java, Python) reject a mis-cased one.
 
 ## Get your answer out
 
 ```js
-d.iso(); // "2026-07-10T13:30:00Z"   (RFC 3339; pass a zone for that offset)
+d.iso(); // "2026-07-10T13:30:00Z"   (RFC 3339)
+d.in_zone("Asia/Tokyo").iso(); // "2026-07-10T22:30:00+09:00[Asia/Tokyo]"  (RFC 9557)
 d.unix(); // 1783690200               (epoch seconds)
 d.epoch_ms(); // 1783690200000            (epoch milliseconds — the canonical value)
 d.format("YYYY-MM-DD HH:mm:ss"); // "2026-07-10 13:30:00"  (numeric tokens only)
@@ -138,10 +180,17 @@ d.format("YYYY-MM-DD HH:mm:ss"); // "2026-07-10 13:30:00"  (numeric tokens only)
 `format` tokens are plain **numbers** (no language-specific month names): `YYYY` `YY` `MM`
 `DD` `HH` `mm` `ss` `SSS`; anything else is a literal.
 
-And in `json(...)`, a `datetime` becomes its ISO string (UTC `Z`) **automatically**:
+Every string `iso()` produces parses back to **exactly** the same value — same instant, and for
+a view the same zone. Offsets render as `±HH:MM`; a historic local-mean-time offset with seconds
+(e.g. Paris before 1911) is rounded to the minute, and the `[Zone]` suffix lets `parse` recover
+the exact instant.
+
+And in `json(...)`, a `datetime` becomes its `iso()` string **automatically** — a view keeps its
+zone:
 
 ```js
-return json({ due: d }, null); // -> { "due": "2026-07-10T13:30:00Z" }
+return json({ due: d, local: d.in_zone("Asia/Tokyo") }, null);
+// -> { "due": "2026-07-10T13:30:00Z", "local": "2026-07-10T22:30:00+09:00[Asia/Tokyo]" }
 ```
 
 ## Cheat sheet 📝
@@ -149,11 +198,11 @@ return json({ due: d }, null); // -> { "due": "2026-07-10T13:30:00Z" }
 - **Make:** `$std.datetime(x)` / `$std.datetime.parse(x)` / `$std.datetime.now()` / `$std.datetime.from({year,month,day,…}, zone?)`.
 - **Read:** `year/month/day/hour/minute/second/millisecond`, `weekday` (1=Mon), `quarter`,
   `day_of_year`, `iso_week`, `days_in_month`.
-- **Math:** `add({…})` / `sub({…})` (months/years clamp end-of-month), `start_of/end_of("day|week|month|quarter|year")`,
+- **Math:** `add({…})` / `sub({…})` (months/years clamp end-of-month; on a view, calendar units follow local time), `start_of/end_of("day|week|month|quarter|year")`,
   `add_business_days(n)`, `is_weekend/is_business_day`.
 - **Compare:** `diff(o)` / `diff_in(o, unit)`, `cmp/eq/lt/lte/gt/gte`, `is_between(lo, hi)`.
 - **Zones:** `in_zone("Area/City")` → a view; `epoch_ms()` never changes.
-- **Out:** `iso(zone?)` / `unix()` / `epoch_ms()` / `format(pattern, zone?)`; `json()` → ISO string.
+- **Out:** `iso(zone?)` / `unix()` / `epoch_ms()` / `format(pattern, zone?)`; `json()` → `iso()` (lossless).
 
 **Next:** [`text` — tidy strings the easy way →](12-text.md)
 

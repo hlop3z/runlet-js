@@ -405,14 +405,21 @@ re-proposes them without knowing why they went.
   the distroless image has no zoneinfo, and results must not depend on the host's tzdata. A UTC
   instant plus a zoned view (Luxon `setZone`-style) was chosen over a zone argument on every op.
   `$sys.date` was removed hard. Originally `chrono` + `chrono-tz`; replaced 2026-12-16 after both
-  were declared unmaintained (RUSTSEC-2026-0543 / -0555). `parse` stays strict RFC 3339: a
-  character-class shape gate (it can only reject, never produce a value) runs before jiff's wider
-  Temporal parser, which does all value parsing/validation. Instants are UTC `civil::DateTime`s
-  offset from the epoch — not jiff `Timestamp`s, which stop ~2h short of `9999-12-31T23:59:59.999Z`,
-  the enterprise "no end date" sentinel that must work. Zone names are case-sensitive (the name
-  flows into outputs; Java/Python consumers reject mis-cased names) with a "did you mean" hint.
-  Accepted deltas from chrono: years beyond 9999 are out of range, and a `:60` leap second clamps
-  to `:59` (as `java.time` and Temporal do).
+  were declared unmaintained (RUSTSEC-2026-0543 / -0555). Standards profile
+  (docs/10-datetime.md): input is RFC 3339, RFC 9557 `[Zone]` suffixes (strict: any offset/zone
+  conflict rejects; `Z`/`-00:00` = unknown local offset; unknown critical tags reject), and ISO
+  8601 complete dates/date-times in basic or extended format (no mixing, no reduced precision).
+  `regex` patterns gate and capture the text only; jiff (`temporal::Pieces`) parses and validates
+  every value. Output is RFC 3339 (+ RFC 9557 suffix for a view), JSON included, and **every
+  output parses back to the same value** (property-tested: `sys::datetime_profile_tests`). Range is
+  RFC 3339's, years 0000-9999 (incl. the `9999-12-31` "no end date" sentinel); instants are UTC
+  `civil::DateTime`s offset from the epoch because jiff `Timestamp` stops ~2h short of it.
+  Arithmetic on a view follows the local calendar (Temporal `ZonedDateTime.add`: calendar units
+  keep wall-clock time, clock units exact, gap → forward, fold → earlier); `from` rejects a gap.
+  Historic LMT offsets with seconds render minute-rounded and, with a `[Zone]` suffix, parse back
+  exactly (Temporal's rule). Zone names are case-sensitive (they flow into outputs; Java/Python
+  reject mis-cased names) with a "did you mean" hint. A `:60` leap second reads as `:59` (as
+  `java.time` and Temporal do).
 - **Template:** Adopt `minijinja`. **Why:** escaping and control flow are correctness-critical.
   `tera` was rejected (heavier, no lenient-undefined toggle) and so was building our own. Two
   explicit escaping modes, because escaping is a security decision.
@@ -452,7 +459,7 @@ re-proposes them without knowing why they went.
 | Allocator | `mimalloc` (binary only, non-secure) | allocator ADR |
 | Outbound HTTP | `reqwest` (blocking, rustls on **aws-lc-rs**, no `ring`) + custom pinned DNS resolver | SSRF guard ADR |
 | Exact numbers / money | `rust_decimal` | decimal and money ADRs |
-| Date/time | `jiff` (embedded IANA tzdb) | datetime ADR |
+| Date/time | `jiff` (embedded IANA tzdb) + `regex` (input-profile patterns) | datetime ADR |
 | Templating | `minijinja` | template ADR |
 | Crypto primitives | `sha2`, `hmac`, `base64`, `hex`, `percent-encoding` | sys stdlib |
 | Constant-time compare | `subtle` | bearer-token ADR |

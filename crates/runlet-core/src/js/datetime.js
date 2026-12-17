@@ -41,26 +41,31 @@
   }
 
   // ---- calendar arithmetic ----------------------------------------------
-  // Calendar months (years fold in); the Rust side clamps end-of-month (Jan 31 + 1mo → Feb 28/29).
+  // Calendar units move the date on the view's local calendar, keeping wall-clock time (years fold
+  // into months, weeks into days); clock units are exact elapsed time added afterwards. The Rust
+  // side clamps end-of-month (Jan 31 + 1mo → Feb 28/29) and resolves DST gaps/folds.
   function monthsOf(delta) {
     var x = delta || {};
     return (x.years || 0) * 12 + (x.months || 0);
   }
-  // Fixed-length units summed to milliseconds (no months/years — those are ambiguous length).
+  function daysOf(delta) {
+    var x = delta || {};
+    return (x.weeks || 0) * 7 + (x.days || 0);
+  }
+  // Clock units summed to exact milliseconds.
   function fixedMs(delta) {
     var x = delta || {};
-    var weeks = x.weeks || 0, days = x.days || 0, hours = x.hours || 0;
-    var minutes = x.minutes || 0, seconds = x.seconds || 0, ms = x.ms || 0;
-    return ((((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000 + ms;
+    var hours = x.hours || 0, minutes = x.minutes || 0, seconds = x.seconds || 0, ms = x.ms || 0;
+    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms;
   }
-  DateTime.prototype.add = function (delta) {
-    var ms = call("add", { ms: this.ms, months: monthsOf(delta), fixed_ms: fixedMs(delta) });
-    return new DateTime(ms, this.zone);
-  };
-  DateTime.prototype.sub = function (delta) {
-    var ms = call("add", { ms: this.ms, months: -monthsOf(delta), fixed_ms: -fixedMs(delta) });
-    return new DateTime(ms, this.zone);
-  };
+  function shifted(self, delta, sign) {
+    var p = payloadFor(self, {
+      months: sign * monthsOf(delta), days: sign * daysOf(delta), fixed_ms: sign * fixedMs(delta),
+    });
+    return new DateTime(call("add", p), self.zone);
+  }
+  DateTime.prototype.add = function (delta) { return shifted(this, delta, 1); };
+  DateTime.prototype.sub = function (delta) { return shifted(this, delta, -1); };
 
   // ---- difference -------------------------------------------------------
   var UNIT_MS = {
@@ -153,10 +158,10 @@
   };
   DateTime.prototype.unix = function () { return Math.floor(this.ms / 1000); };
   DateTime.prototype.epoch_ms = function () { return this.ms; };
-  // json()/JSON.stringify + coercion serialize the CANONICAL instant as RFC 3339 UTC (Z), never
-  // the view zone — the value is always a UTC instant on the wire.
-  DateTime.prototype.toJSON = function () { return call("iso", { ms: this.ms }); };
-  DateTime.prototype.toString = function () { return call("iso", { ms: this.ms }); };
+  // json()/JSON.stringify + coercion serialize losslessly, exactly as iso(): RFC 3339 UTC (`Z`)
+  // for a plain value; offset + RFC 9557 `[zone]` suffix for a zoned view, so parse() restores it.
+  DateTime.prototype.toJSON = function () { return call("iso", payloadFor(this)); };
+  DateTime.prototype.toString = function () { return call("iso", payloadFor(this)); };
 
   // Internal interop hooks the `list` verbs read (not author-facing, absent from base.d.ts):
   // __order_key → the canonical instant (epoch ms) for chronological ordering; __id_key → the
@@ -167,7 +172,9 @@
   // ---- factory ----------------------------------------------------------
   function parse(input) {
     if (isDateTime(input)) return new DateTime(input.ms); // canonicalize: drop any view zone
-    return new DateTime(call("parse", { input: input }));
+    // An RFC 9557 `[zone]` suffix comes back as `zone`: the value keeps that view (lossless).
+    var parsed = call("parse", { input: input });
+    return new DateTime(parsed.ms, parsed.zone === null ? undefined : parsed.zone);
   }
   function from(parts, zone) {
     var p = { parts: parts };
