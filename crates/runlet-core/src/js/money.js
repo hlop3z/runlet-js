@@ -1,47 +1,25 @@
-(function () {
+// Function body, not a self-invoking IIFE: `MONEY_WRAPPER` (money.rs) wraps this file as
+// `(function (ISO4217_DEFAULTS) { ... })(<iso4217.json>);`, so the compiled-in defaults arrive as a
+// parameter and never become a script-visible global.
   // The exact-number engine (injected first). Money composes over it: every arithmetic op
   // runs through Decimal, and money ÷ money returns a bare Decimal ratio.
   var D = $std.decimal;
   var DecCtor = D._Dec;
 
   // ---- ISO 4217 minor-unit exponents ------------------------------------
-  // "Name the currency, get its decimal places." The exponents are stable/event-driven
-  // (they change only on redenomination), so a static table is safe standard practice.
-  // Default is 2; only the non-2 currencies are listed. KNOWN is the validation set —
-  // a code absent from it throws (unknown currency), never silently defaults.
-  var EXP = {
-    // zero-decimal
-    BIF: 0, CLP: 0, DJF: 0, GNF: 0, ISK: 0, JPY: 0, KMF: 0, KRW: 0, PYG: 0,
-    RWF: 0, UGX: 0, UYI: 0, VND: 0, VUV: 0, XAF: 0, XOF: 0, XPF: 0,
-    // three-decimal
-    BHD: 3, IQD: 3, JOD: 3, KWD: 3, LYD: 3, OMR: 3, TND: 3,
-    // four-decimal
-    CLF: 4, UYW: 4,
-  };
-  var KNOWN = {};
-  [
-    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
-    "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL",
-    "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLF", "CLP",
-    "CNY", "COP", "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD",
-    "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP",
-    "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HTG", "HUF", "IDR", "ILS",
-    "INR", "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR",
-    "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD",
-    "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU",
-    "MUR", "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK",
-    "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG",
-    "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK",
-    "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN", "SVC", "SYP", "SZL",
-    "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH",
-    "UGX", "USD", "UYI", "UYU", "UYW", "UZS", "VED", "VES", "VND", "VUV",
-    "WST", "XAF", "XCD", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG",
-  ].forEach(function (code) { KNOWN[code] = true; });
+  // "Name the currency, get its decimal places." The table maps code -> exponent and is the
+  // validation set: a code absent from it throws (unknown currency), never silently defaults.
+  // The host may override it per run via `globalThis.__currency_table` (a JSON string);
+  // otherwise the compiled-in ISO 4217 defaults (ISO4217_DEFAULTS) apply.
+  var TABLE = globalThis.__currency_table
+    ? JSON.parse(globalThis.__currency_table)
+    : ISO4217_DEFAULTS;
 
   function exponentOf(cur) {
-    if (!KNOWN[cur]) throw new Error("unknown currency: " + cur);
-    var e = EXP[cur];
-    return e === undefined ? 2 : e;
+    if (!Object.prototype.hasOwnProperty.call(TABLE, cur)) {
+      throw new Error("unknown currency: " + cur);
+    }
+    return TABLE[cur];
   }
 
   // ---- construction + currency cascade ----------------------------------
@@ -217,4 +195,3 @@
   // Expose the constructor so `list` can brand-check money values (mirrors Decimal._Dec).
   make._Money = Money;
   $std.money = make;
-})();

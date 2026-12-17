@@ -369,3 +369,24 @@ fn money_identity_stays_exact() {
     assert!(out.contains("\"n\":2"), "{out}");
     assert!(out.contains("\"eq\":false"), "{out}");
 }
+
+/// Withdrawn codes (BGN: ISO 4217 Amendment 180; ANG: replaced by XCG) are unknown; XCG works.
+#[test]
+fn money_retired_codes_throw() {
+    for code in ["BGN", "ANG"] {
+        let out = run_script(
+            &format!(
+                "function handler() {{ \
+                   try {{ $(1, '{code}'); return json(null, 'no throw'); }} \
+                   catch (e) {{ return json({{ msg: e.message }}); }} }}"
+            ),
+            None,
+        );
+        assert!(out.contains(&format!("unknown currency: {code}")), "{out}");
+    }
+    let out = run_script(
+        "function handler() { return json({ s: $(1, 'XCG').to_string() }); }",
+        None,
+    );
+    assert!(out.contains("\"s\":\"1.00\""), "{out}");
+}

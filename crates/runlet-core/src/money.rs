@@ -2,7 +2,7 @@
 //!
 //! `$(amount, currency?)` builds a currency-bound value that is safe by construction (same-currency
 //! arithmetic, no implicit FX, per-currency minor units). It is pure JS composed over the
-//! `__decimal` FFI and the ISO 4217 exponent table in `money.js` — no Rust FFI of its own — so it is
+//! `__decimal` FFI and the ISO 4217 exponent table (`js/iso4217.json`, see [`crate::currency`]) — no Rust FFI of its own — so it is
 //! always injected, right after `$std.decimal`.
 //!
 //! The one datum crossing from Rust is the resolved **default currency** (`config.currency` else
@@ -14,9 +14,17 @@ use std::error::Error;
 
 use rquickjs::{Ctx, Value as JsValue};
 
-/// JS wrapper — loaded from `src/js/money.js` at compile time. Depends on `Decimal` already being
-/// injected (it reads `$std.decimal`).
-pub(crate) const MONEY_WRAPPER: &str = include_str!("js/money.js");
+/// JS wrapper — `src/js/money.js` (a function body) called with the compiled-in ISO 4217 defaults
+/// from `src/js/iso4217.json`, both spliced at compile time so the table has a single source and is
+/// not a script-visible global. Depends on `Decimal` already being injected (it reads
+/// `$std.decimal`).
+pub(crate) const MONEY_WRAPPER: &str = concat!(
+    "(function (ISO4217_DEFAULTS) {\n",
+    include_str!("js/money.js"),
+    "\n})(",
+    include_str!("js/iso4217.json"),
+    ");"
+);
 
 /// Injects `$std.money` (mirrored to the `$` global). Must run after [`crate::decimal::inject_decimal`].
 ///
