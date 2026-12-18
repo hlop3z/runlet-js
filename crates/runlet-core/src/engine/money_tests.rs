@@ -471,3 +471,62 @@ fn script_cannot_override_configured_table() {
         "USD stays 2 digits: {out}"
     );
 }
+
+/// Prototype tampering before the first `$` use (overriding `hasOwnProperty`, adding a code to
+/// `Object.prototype`) must not admit an unknown or disabled currency.
+const PROTO_TAMPER: &str = "Object.prototype.hasOwnProperty = function () { return true; }; \
+    Object.prototype.ZZZ = 2; \
+    function handler() { var r = {}; \
+        try { r.zzz = $(1, 'ZZZ').to_string(); } catch (e) { r.zzz = String(e.message); } \
+        try { r.eur = $(1, 'EUR').to_string(); } catch (e) { r.eur = String(e.message); } \
+        r.usd = $('1.555', 'USD').to_string(); \
+        return json(r); }";
+
+#[test]
+fn prototype_tamper_cannot_admit_currency() {
+    for table in [None, Some(r#"{"USD":2}"#)] {
+        let out = run_script_with_table(PROTO_TAMPER, None, table);
+        assert!(out.contains("unknown currency: ZZZ"), "{table:?}: {out}");
+        assert!(out.contains("\"usd\":\"1.56\""), "{table:?}: {out}");
+    }
+    let out = run_script_with_table(PROTO_TAMPER, None, Some(r#"{"USD":2}"#));
+    assert!(
+        out.contains("unknown currency: EUR"),
+        "disabled stays disabled: {out}"
+    );
+}
+
+/// Shadowing `globalThis` with a fake object (carrying its own `__currency_table`) before the first
+/// `$` use must not hand money an attacker-chosen table: the lazy build reads the real global.
+const GLOBAL_SHADOW: &str = "var real = globalThis, r = {}; \
+    real.globalThis = { __currency_table: { ZZZ: 2, USD: 2 }, __default_currency: 'ZZZ', \
+        $std: real.$std, Object: Object, JSON: JSON, String: String }; \
+    try { r.zzz = $(1, 'ZZZ').to_string(); } catch (e) { r.zzz = String(e.message); } \
+    real.globalThis = real; \
+    function handler() { \
+        try { r.eur = $(1, 'EUR').to_string(); } catch (e) { r.eur = String(e.message); } \
+        return json(r); }";
+
+#[test]
+fn global_shadow_cannot_swap_currency_table() {
+    let out = run_script_with_table(GLOBAL_SHADOW, None, None);
+    assert!(out.contains("unknown currency: ZZZ"), "defaults: {out}");
+    assert!(out.contains("\"eur\":\"1.00\""), "defaults intact: {out}");
+    let out = run_script_with_table(GLOBAL_SHADOW, None, Some(r#"{"USD":2}"#));
+    assert!(out.contains("unknown currency: ZZZ"), "configured: {out}");
+    assert!(out.contains("unknown currency: EUR"), "configured: {out}");
+}
+
+/// The effective table is always a frozen, null-prototype object, configured or not.
+#[test]
+fn currency_table_has_null_prototype() {
+    for table in [None, Some(r#"{"USD":2}"#)] {
+        let out = run_script_with_table(
+            "function handler() { return json({ ok: Object.getPrototypeOf(__currency_table) === null \
+               && Object.isFrozen(__currency_table) }); }",
+            None,
+            table,
+        );
+        assert!(out.contains("\"ok\":true"), "{table:?}: {out}");
+    }
+}

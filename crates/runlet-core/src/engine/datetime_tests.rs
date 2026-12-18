@@ -516,6 +516,43 @@ fn deterministic_profile_removes_only_now() {
     assert!(!out.contains("ERROR"), "{out}");
 }
 
+/// The deterministic prune is enforced at the native bridge, not only in the JS wrappers: a script
+/// calling `__sys` directly still cannot read the clock or mint a UUID, while pure ops keep working.
+#[test]
+fn deterministic_profile_bridge_refuses_ambient_ops() {
+    let out = run_profiled(
+        "function handler() { var r = {}; \
+           try { r.now = __sys('datetime', 'now', '{}'); } catch (e) { r.now = 'threw'; } \
+           try { r.uuid = __sys('crypto', 'uuid', '{}'); } catch (e) { r.uuid = 'threw'; } \
+           r.sha = __sys('crypto', 'sha256', JSON.stringify({ data: 'a' })); \
+           r.parse = __sys('datetime', 'parse', JSON.stringify({ input: '2026-07-10' })); \
+           return json(r); }",
+        Profile::Deterministic,
+    );
+    assert!(
+        out.contains("datetime.now is not available in the deterministic profile"),
+        "{out}"
+    );
+    assert!(
+        out.contains("crypto.uuid is not available in the deterministic profile"),
+        "{out}"
+    );
+    assert!(
+        out.contains("ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"),
+        "pure op still works: {out}"
+    );
+    assert!(out.contains("1783641600000"), "parse still works: {out}");
+    let out = run_profiled(
+        "function handler() { return json({ n: typeof JSON.parse(__sys('datetime','now','{}')).v, \
+           u: JSON.parse(__sys('crypto','uuid','{}')).v.length }); }",
+        Profile::Full,
+    );
+    assert!(
+        out.contains("\"n\":\"number\"") && out.contains("\"u\":36"),
+        "{out}"
+    );
+}
+
 /// Under the full profile `$std.datetime.now` is present and returns a value.
 #[test]
 fn full_profile_has_now() {

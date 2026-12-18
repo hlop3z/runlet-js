@@ -119,13 +119,14 @@ pub(crate) const SYS_WRAPPER: &str = include_str!("../js/sys.js");
 pub(crate) fn register_native(
     qctx: &Ctx<'_>,
     sys_config: Option<&SysConfig>,
+    deterministic: bool,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let secrets = sys_config.map(SysConfig::secret_store).unwrap_or_default();
 
     let sys_fn = Function::new(
         qctx.clone(),
         move |domain: String, op: String, payload: String| -> String {
-            match dispatch(&domain, &op, &payload, &secrets) {
+            match dispatch(&domain, &op, &payload, &secrets, deterministic) {
                 Ok(value) => value_json(&value),
                 Err(err) => sandbox::error_json(&err),
             }
@@ -167,7 +168,7 @@ pub fn inject_sys(
     qctx: &Ctx<'_>,
     sys_config: Option<&SysConfig>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    register_native(qctx, sys_config)?;
+    register_native(qctx, sys_config, false)?;
 
     let wrapper: JsValue<'_> = qctx.eval(SYS_WRAPPER)?;
     drop(wrapper);
@@ -199,7 +200,21 @@ fn inject_context(qctx: &Ctx<'_>, cfg: &SysConfig) -> Result<(), Box<dyn Error +
 // -- Dispatch ---------------------------------------------------------------
 
 /// Routes a `__sys` call to the right domain handler.
-fn dispatch(domain: &str, op: &str, payload: &str, secrets: &SecretStore) -> Result<Value, String> {
+///
+/// Under the deterministic profile the two ambient ops (`datetime.now`, `crypto.uuid`) are refused
+/// here, at the bridge, so a script calling `__sys` directly cannot bypass the JS-side prune.
+fn dispatch(
+    domain: &str,
+    op: &str,
+    payload: &str,
+    secrets: &SecretStore,
+    deterministic: bool,
+) -> Result<Value, String> {
+    if deterministic && matches!((domain, op), ("datetime", "now") | ("crypto", "uuid")) {
+        return Err(format!(
+            "{domain}.{op} is not available in the deterministic profile"
+        ));
+    }
     let parsed: Value =
         serde_json::from_str(payload).map_err(|err| format!("invalid payload: {err}"))?;
     match domain {
