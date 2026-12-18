@@ -86,7 +86,7 @@ rust_decimal = "1"
 # dependency (`serde`, already in-tree), no C toolchain and no second crypto stack. Default features
 # only — the `speedups` feature (which would pull `v_htmlescape`) stays OFF. See the ADR in
 # `openspec/changes/archive/2026-07-10-std-template-util/design.md`.
-minijinja = "2"
+minijinja = "3"
 
 # ──────────────────────────────────────────────────────────────
 # Rustc lints — deny everything allowed-by-default that matters
