@@ -90,8 +90,8 @@ fn locale_strings_are_not_guessed() {
 }
 
 /// The input profile: RFC 3339 (any of `T`/`t`/space, `Z`/`z`/offset, optional fraction), ISO 8601
-/// basic format and `,` decimal sign, and bare dates. Reduced precision, offset-less date-times,
-/// expanded years, week/ordinal dates and mixed basic/extended strings are rejected.
+/// basic format and `,` decimal sign, and bare dates (calendar, ISO week or ordinal). Reduced
+/// precision, offset-less date-times, expanded years and mixed basic/extended strings are rejected.
 #[test]
 fn parse_profile_rfc3339_and_iso8601() {
     let out = run_script(
@@ -124,13 +124,48 @@ fn parse_profile_rfc3339_and_iso8601() {
         "\"noOffset\":\"ERR\"",
         "\"expanded\":\"ERR\"",
         "\"badDate\":\"ERR\"",
-        "\"week\":\"ERR\"",
-        "\"ordinal\":\"ERR\"",
+        "\"week\":1783641600000",
+        "\"ordinal\":1783641600000",
         "\"mixedTime\":\"ERR\"",
         "\"mixedOffset\":\"ERR\"",
         "\"basicSuffix\":\"ERR\"",
     ] {
         assert!(out.contains(want), "missing {want}: {out}");
+    }
+}
+
+/// ISO 8601 week dates (`YYYY-Www-D`, `YYYYWwwD`) and ordinal dates (`YYYY-DDD`, `YYYYDDD`) parse to
+/// the same calendar date for `PlainDate` and `DateTime` (midnight UTC); week 53 and day 366 exist
+/// only in the years that have them, and out-of-range week/day numbers throw.
+#[test]
+fn week_and_ordinal_dates() {
+    let out = run_script(
+        "function handler() { var D = $std.datetime, r = {}; \
+           r.w = D.date('2026-W51-4').iso(); r.wb = D.date('2026W514').iso(); \
+           r.o = D.date('2026-351').iso(); r.ob = D.date('2026351').iso(); \
+           r.cal = D.date('20261217').iso(); \
+           r.w53 = D.date('2020-W53-1').iso(); r.leap = D.date('2024-366').iso(); \
+           r.dt = D.parse('2026-W51-4').iso(); \
+           ['2021-W53-1', '2025-366', '2026-W00-1', '2026-W10-8', '2026-000'].forEach(function (s) { \
+             try { D.date(s); r[s] = 'ok'; } catch (e) { r[s] = 'threw'; } }); \
+           return json(r); }",
+    );
+    for expected in [
+        "\"w\":\"2026-12-17\"",
+        "\"wb\":\"2026-12-17\"",
+        "\"o\":\"2026-12-17\"",
+        "\"ob\":\"2026-12-17\"",
+        "\"cal\":\"2026-12-17\"",
+        "\"w53\":\"2020-12-28\"",
+        "\"leap\":\"2024-12-31\"",
+        "\"dt\":\"2026-12-17T00:00:00Z\"",
+        "\"2021-W53-1\":\"threw\"",
+        "\"2025-366\":\"threw\"",
+        "\"2026-W00-1\":\"threw\"",
+        "\"2026-W10-8\":\"threw\"",
+        "\"2026-000\":\"threw\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
     }
 }
 
@@ -364,13 +399,18 @@ fn business_day_helpers() {
                const mon = fri.add_business_days(1); \
                const sat = $std.datetime.parse('2026-07-11T00:00:00Z'); \
                return json({ day: mon.day(), wd: mon.weekday(), \
-                 satWeekend: sat.is_weekend(), friBusiness: fri.is_business_day() }); }",
+                 noIsWeekend: typeof sat.is_weekend, satWd: sat.weekday(), \
+                 friBusiness: fri.is_business_day() }); }",
     );
     assert!(
         out.contains("\"day\":13") && out.contains("\"wd\":1"),
         "Fri + 1 business day = Mon 13th: {out}"
     );
-    assert!(out.contains("\"satWeekend\":true"), "{out}");
+    assert!(
+        out.contains("\"noIsWeekend\":\"undefined\""),
+        "is_weekend removed (regional, use is_business_day(cal)): {out}"
+    );
+    assert!(out.contains("\"satWd\":6"), "{out}");
     assert!(out.contains("\"friBusiness\":true"), "{out}");
 }
 
@@ -1214,7 +1254,7 @@ fn business_calendar_from_js() {
                              .business_days_between('2026-07-13T12:00:00Z'), \
              utcBetween: D.parse('2026-07-11T02:00:00Z').business_days_between(D.parse('2026-07-13T12:00:00Z')), \
              msBetween: D.parse('2026-07-06T00:00:00Z').business_days_between(Date.UTC(2026, 6, 13)), \
-             weekendStill: D.parse('2026-07-10T00:00:00Z').is_weekend() }); }",
+             noIsWeekend: typeof D.parse('2026-07-10T00:00:00Z').is_weekend }); }",
     );
     for expected in [
         "\"frisat\":\"2026-07-12\"",
@@ -1234,7 +1274,7 @@ fn business_calendar_from_js() {
         "\"zonedBetween\":1",
         "\"utcBetween\":0",
         "\"msBetween\":5",
-        "\"weekendStill\":false",
+        "\"noIsWeekend\":\"undefined\"",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
     }

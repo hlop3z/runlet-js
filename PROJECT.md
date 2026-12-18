@@ -269,7 +269,10 @@ A gateway in front owns identity, authz, quota, billing and log routing.
     no time and no zone. It never mixes implicitly with a datetime: comparing/diffing the two
     throws `<method>: cannot mix a date and a datetime`; convert with `to_date(zone?)` /
     `to_datetime(zone?, time?)`. A string with a time, or an object key other than
-    `year`/`month`/`day`, throws.
+    `year`/`month`/`day`, throws. Input also accepts ISO 8601 week (`2026-W28-5`) and ordinal
+    (`2026-191`) dates, extended or basic. **Identity = the canonical `YYYY-MM-DD` string, by
+    design** (ISO 8601 / Temporal `PlainDate` equality is field-wise; a plain date has no scale or
+    zone to normalize), unlike decimal/money whose identity strips scale (`5` = `5.00`).
   - **add/sub** take a plain object or an ISO 8601 duration string (`"P1Y2M"`, `"PT1.5H"`).
     Calendar units must be integers, clock units finite numbers totalling whole ms; anything
     lossy (fractional days, sub-ms, coercible strings, NaN) throws. A date refuses clock units.
@@ -502,6 +505,12 @@ re-proposes them without knowing why they went.
   volatile data that belongs to the consumer's `Intl.NumberFormat`, and a shared `$` across 7
   currencies was ambiguous. `format()` is `"USD 21.49"`. Do not re-propose.
 - **`s3` capability** with a shared pinned resolver. Removed; it kept a credential in the box.
+- **`DateTime.is_weekend()`** (and earlier `PlainDate.is_weekend`). Removed 2026-12-17, proposed by
+  Claude. It took no arguments and hardcoded Sat/Sun, presenting one region's weekend as fact;
+  weekends are regional (CLDR weekData: Fri/Sat, Sunday-only, …) and that table is volatile data we
+  don't bake in. Use `is_business_day(cal)` with `cal.weekend`, or `weekday()`. The
+  business-calendar Sat/Sun *default* stays because it is overridable on the same call. Don't
+  re-add.
 
 ## Tech stack
 

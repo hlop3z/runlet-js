@@ -397,7 +397,7 @@ function handler(ctx) {
   due.diff_span(d, "months").iso;                    // "P1M…" calendar span; d.add(iso) gives back due
 
   // calendar dates: no time, no zone (due dates, holidays, birthdays)
-  var inv = $std.datetime.date("2026-07-10");        // YYYY-MM-DD / YYYYMMDD / {year, month, day}
+  var inv = $std.datetime.date("2026-07-10");        // YYYY-MM-DD / YYYYMMDD / 2026-W28-5 / 2026-191 / {year, month, day}
   inv.add({ days: 30 }).iso();                       // "2026-08-09"
   d.to_date("America/New_York");                     // instant → day, zone named on purpose
 
@@ -455,7 +455,7 @@ takes a field-name string or a match-by-example object — using the SQL / Shopi
 unmetered — injected identically under the deterministic profile (nothing to remove; no random-order
 verb exists). The verbs are **value-util-aware**: `sort_by` orders `money`/`decimal` numerically and
 `datetime` chronologically (never lexically), and `group_by`/`unique`/`unique_by`/`where` key/match
-on a canonical value (`money` by amount **and** currency). Column aggregates (`sum`/`avg`/`min`/`max`)
+on a canonical value (`money` by amount **and** currency; `5` and `5.00` are the same value). Column aggregates (`sum`/`avg`/`min`/`max`)
 return an exact `Decimal` for a numeric column and a **currency-preserving `money`** for a `money`
 column (mixing currencies throws), so a currency column is never float-summed or silently dropped.
 `group_by` returns a `dict`; `dict.entries`/`keys`/`values` return a `list`. The engine removes

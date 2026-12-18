@@ -216,11 +216,8 @@
   };
 
   // ---- business days (caller-supplied calendar; the math is in Rust) ----
-  // `is_weekend` is about the Sat/Sun weekend only, never a calendar.
-  DateTime.prototype.is_weekend = function () {
-    var wd = partsOf(this).weekday;
-    return wd === 6 || wd === 7; // Saturday or Sunday
-  };
+  // No `is_weekend()`: the weekend is regional (CLDR weekData) and would be volatile data; ask
+  // `is_business_day(cal)` with `cal.weekend`, or read `weekday()`.
   // A DateTime takes its calendar date in the view zone, asks the PlainDate methods, and moves by
   // the day delta with one `add({days})`, so the wall-clock time is kept (a DST gap moves forward).
   DateTime.prototype.is_business_day = function (cal) { return this.to_date().is_business_day(cal); };

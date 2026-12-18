@@ -468,8 +468,6 @@ interface DateTime {
   start_of(unit: DateTimeUnit): DateTime;
   /** The last instant of the `unit` containing this value (in the view zone). */
   end_of(unit: DateTimeUnit): DateTime;
-  /** `true` on a Saturday or Sunday (in the view zone). Always Sat/Sun: it ignores any {@link BusinessCalendar}. */
-  is_weekend(): boolean;
   /** `true` when this value's date (in the view zone) is neither a weekend day nor a holiday of `cal` (default: Sat/Sun weekend, no holidays). */
   is_business_day(cal?: BusinessCalendar): boolean;
   /**

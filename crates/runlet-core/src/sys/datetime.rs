@@ -119,13 +119,14 @@ fn parse_input(input: &Value) -> Result<(i64, Option<String>), String> {
 
 /// The accepted string profile, as anchored patterns over ASCII digits:
 /// - date — ISO 8601 complete calendar date, extended (`2026-07-10`) or basic (`20260710`); read
-///   as midnight UTC;
+///   as midnight UTC (ISO week and ordinal dates are handled first, by
+///   `date::parse_week_or_ordinal`);
 /// - extended date-time — RFC 3339 `date-time` (separator `T`/`t`/space, `Z`/`z`/`±HH:MM`), plus
 ///   ISO 8601's `,` decimal sign and `±HH` offset, plus RFC 9557 `[...]` suffixes;
 /// - basic date-time — ISO 8601 basic format throughout (`20260710T133000Z`, `±HHMM`/`±HH`).
 ///
 /// Mixed basic/extended strings (forbidden by ISO 8601), reduced precision (`2026-07`, `13:30`),
-/// expanded years, week/ordinal dates and offset-less date-times all fail to match. These patterns
+/// expanded years, week/ordinal date-times and offset-less date-times all fail to match. These patterns
 /// only gate and capture text: jiff parses and validates every value (see `parse_canonical`).
 const DATE_PATTERN: &str = concat!(
     "^(?P<y>[0-9]{4})",
@@ -167,6 +168,10 @@ fn profile_patterns() -> Option<&'static [Regex; 3]> {
 fn parse_date_str(text: &str) -> Result<(i64, Option<String>), String> {
     let cannot = || format!("cannot parse date: '{text}'");
     let trimmed = text.trim();
+    if let Some(parsed) = super::date::parse_week_or_ordinal(trimmed) {
+        let ms = civil_ms(parsed?.to_datetime(Time::midnight()))?;
+        return Ok((ms, None));
+    }
     let [date, extended, basic] = profile_patterns().ok_or_else(cannot)?;
     if let Some(caps) = date.captures(trimmed) {
         let ms = canonical_date(&caps)
