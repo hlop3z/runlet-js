@@ -455,15 +455,15 @@ version = "0.17.14"
 criteria = "safe-to-deploy"
 
 [[exemptions.rquickjs]]
-version = "0.12.2"
+version = "0.15.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rquickjs-core]]
-version = "0.12.2"
+version = "0.15.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rquickjs-sys]]
-version = "0.12.2"
+version = "0.15.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rust_decimal]]
