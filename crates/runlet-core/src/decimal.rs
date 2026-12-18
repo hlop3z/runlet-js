@@ -92,6 +92,8 @@ fn dispatch(op: &str, lhs: &str, rhs: &str, aux: &str) -> Result<DecimalOut, Str
         "parse" => Ok(DecimalOut::Scalar(left.to_string())),
         "neg" => negate(left).map(DecimalOut::Scalar),
         "abs" => Ok(DecimalOut::Scalar(left.abs().to_string())),
+        // Scale-free canonical form (trailing zeros stripped, `-0` → `0`): the identity key.
+        "normalize" => Ok(DecimalOut::Scalar(left.normalize().to_string())),
         "round" => round(left, rhs, aux).map(DecimalOut::Scalar),
         "round_to" => round_to(left, rhs, aux).map(DecimalOut::Scalar),
         "to_cents" | "to_minor" => to_minor(left, rhs).map(DecimalOut::Scalar),

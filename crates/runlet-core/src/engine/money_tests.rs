@@ -380,6 +380,34 @@ fn money_identity_stays_exact() {
     assert!(out.contains("\"eq\":false"), "{out}");
 }
 
+/// Identity ignores scale: `5`, `5.0` and `5.00` dedupe and group as one value (decimal and money),
+/// `-0` and `0` share one identity, currency still distinguishes, and the visible value is unchanged.
+#[test]
+fn identity_ignores_scale() {
+    let out = run_script(
+        "function handler() { var L = $std.list, D = $std.decimal; return json({ \
+           m: L([$('5'), $('5.00'), $('5.0')]).unique().len(), \
+           mc: L([$('5', 'USD'), $('5.00', 'EUR')]).unique().len(), \
+           d: L([D('5'), D('5.00'), D('5.000')]).unique().len(), \
+           z: L([D('-0.00'), D('0'), D('0.0')]).unique().len(), \
+           g: L([{ k: $('5') }, { k: $('5.00') }]).group_by('k').keys().len(), \
+           out: [$('5.00').to_string(), D('5.00').toString()] }); }",
+        Some("USD"),
+    );
+    assert!(out.contains("\"m\":1"), "{out}");
+    assert!(
+        out.contains("\"mc\":2"),
+        "currency still distinguishes: {out}"
+    );
+    assert!(out.contains("\"d\":1"), "{out}");
+    assert!(out.contains("\"z\":1"), "-0 and 0 share identity: {out}");
+    assert!(out.contains("\"g\":1"), "{out}");
+    assert!(
+        out.contains("\"out\":[\"5.00\",\"5.00\"]"),
+        "visible value unchanged: {out}"
+    );
+}
+
 /// Withdrawn codes (BGN: ISO 4217 Amendment 180; ANG: replaced by XCG) are unknown; XCG works.
 #[test]
 fn money_retired_codes_throw() {

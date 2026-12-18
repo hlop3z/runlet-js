@@ -190,9 +190,9 @@
 
   // Internal interop hooks the `list` verbs read (not author-facing, absent from base.d.ts):
   // __order_key → the amount as an exact Decimal (currency stripped, for numeric ordering only);
-  // __id_key → an identity string that INCLUDES the currency (USD 19.99 ≠ EUR 19.99).
+  // __id_key → the scale-free amount plus the currency (USD 19.99 ≠ EUR 19.99; USD 5 = USD 5.00).
   Money.prototype.__order_key = function () { return D(this.a); };
-  Money.prototype.__id_key = function () { return this.a + " " + this.c; };
+  Money.prototype.__id_key = function () { return D(this.a).__id_key() + " " + this.c; };
 
   // Expose the constructor so `list` can brand-check money values (mirrors Decimal._Dec).
   make._Money = Money;
