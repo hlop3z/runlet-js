@@ -7,9 +7,9 @@
   // ---- ISO 4217 minor-unit exponents ------------------------------------
   // "Name the currency, get its decimal places." The table maps code -> exponent and is the
   // validation set: a code absent from it throws (unknown currency), never silently defaults.
-  // The host always defines `globalThis.__currency_table` before the script runs: the effective
-  // table (operator policy, else the ISO 4217 defaults) as a frozen NULL-PROTOTYPE object on a
-  // non-writable/non-configurable global. Membership uses `in`, which a script cannot override,
+  // The host installs `globalThis.__currency_table` before the script runs: a getter-only,
+  // non-configurable global yielding the effective table (operator policy, else the ISO 4217
+  // defaults) as a frozen NULL-PROTOTYPE object, built natively on first read. Membership uses `in`, which a script cannot override,
   // and the null prototype means `Object.prototype` pollution cannot add a code. Read by BARE
   // identifier, never `globalThis.…`: this lazy build runs after user code, which can reassign the
   // `globalThis` property to a fake object, but cannot shadow or rebind a non-configurable global.

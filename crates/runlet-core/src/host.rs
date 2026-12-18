@@ -48,7 +48,7 @@ pub struct LogicHost {
     /// for a host built via [`LogicHost::new`]; populated by [`LogicHost::builder`].
     capabilities: CapabilityRegistry,
     /// The operator's resolved currency table as JSON, serialized once at build; `None` = the
-    /// compiled-in defaults.
+    /// bundled ISO 4217 defaults.
     currency_table: Option<Arc<str>>,
 }
 

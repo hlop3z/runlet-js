@@ -558,3 +558,29 @@ fn currency_table_has_null_prototype() {
         assert!(out.contains("\"ok\":true"), "{table:?}: {out}");
     }
 }
+
+/// The table is a lazy, getter-only, non-configurable accessor: built on first read, memoized
+/// (every read is the same object), and calling the native builder directly yields only another
+/// genuine table, never a way to change the one `money` reads.
+#[test]
+fn currency_table_is_lazy_memoized_accessor() {
+    let out = run_script_with_table(
+        "var d = Object.getOwnPropertyDescriptor(globalThis, '__currency_table'); \
+         var direct = __currencyBuild(); \
+         function handler() { return json({ \
+           accessor: typeof d.get === 'function' && d.set === undefined && !d.configurable, \
+           same: __currency_table === __currency_table, \
+           direct: direct !== __currency_table && ('XTS' in direct) && !('EUR' in direct), \
+           xts: $(1, 'XTS').to_string() }); }",
+        None,
+        Some(r#"{"USD":2,"XTS":3}"#),
+    );
+    for want in [
+        "\"accessor\":true",
+        "\"same\":true",
+        "\"direct\":true",
+        "\"xts\":\"1.000\"",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+}

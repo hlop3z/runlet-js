@@ -212,8 +212,8 @@ pub(crate) struct ExecParams<'a> {
     /// operator `default_currency`). `None` leaves the cascade fallback unset, so a currency-less
     /// construction throws.
     pub(crate) default_currency: Option<&'a str>,
-    /// The operator's resolved currency table as a JSON object (`{"USD":2,...}`). `None` leaves
-    /// `money.js` on its compiled-in ISO 4217 defaults.
+    /// The operator's resolved currency table as a JSON object (`{"USD":2,...}`). `None` defines
+    /// the bundled ISO 4217 default table instead (natively, either way, before user code runs).
     pub(crate) currency_table: Option<&'a str>,
     /// Max operations per execution (also caps the number of `emit` effects).
     pub(crate) max_ops: usize,

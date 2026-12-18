@@ -386,6 +386,13 @@ re-proposes them without knowing why they went.
   getters (the getter is the lock). **Why:** about 89% of setup cost was wrapper parse/execute; a
   util-free request dropped from 5.02 ms to 1.10 ms. Proxy is unavailable (removed). SES/Endo was
   rejected (shared-realm model, per-request shim cost).
+- **Lazy builds run after user code, so nothing they read may be forgeable:** every native bridge
+  (`__sys`, `__decimal`, `__stdBuild`, …) is a non-writable, non-configurable global (a top-level
+  `let` of the same name is a redeclaration error, not a shadow); a unit build hands its result to
+  the closure-private `__stdStash`, never a writable global; and operator data is read by bare
+  identifier from a non-configurable global. The currency table follows the same rule as a
+  getter-only accessor that builds natively on first read. **Why:** building it eagerly cost about
+  150 µs per request (parse, copy, freeze), even for requests that never touch money.
 - **Keep a fresh Context per request:** warm-context reuse (about 134× faster) was **rejected**.
   **Why:** it trades isolation-by-construction for isolation-by-audit. The throughput ceiling is
   accepted; scale horizontally.

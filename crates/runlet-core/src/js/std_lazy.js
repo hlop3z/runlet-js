@@ -2,7 +2,7 @@
   // Lazy `$std` materialization (change `lazy-std-injection`, D1/D2/D4). Each value-util member is
   // installed on `$std` as a NON-CONFIGURABLE, GETTER-ONLY accessor. On first access its build-unit
   // is built exactly once: the native `__stdBuild(key)` parses+executes the wrapper IIFE into a
-  // fresh scratch realm and stashes the produced members on `globalThis.__stdBuilt`; each member is
+  // fresh scratch realm and hands the produced members to the closure-private `__stdStash` sink; each member is
   // then deep-frozen, memoized in a closure, and returned. Untouched members are never built — the
   // per-request bootstrap becomes usage-weighted.
   //
@@ -14,6 +14,17 @@
   var _freeze = Object.freeze;
   var _names = Object.getOwnPropertyNames;
   var _isFrozen = Object.isFrozen;
+
+  // The build hand-off. A unit build calls the bare `__stdStash(members)`; the value lands in this
+  // closure, never on a writable global a handler could pre-define as an accessor to substitute
+  // fakes. `__stdStash` (like the native bridges) is non-writable and non-configurable, so a
+  // top-level `let __stdStash` is a redeclaration error rather than a shadow.
+  var stash;
+  _def(globalThis, "__stdStash", {
+    value: function (v) {
+      stash = v;
+    },
+  });
 
   // Build-scratch factory: a fresh object whose prototype is the real `$std`, so a wrapper's
   // dependency reads (e.g. money reading `$std.decimal`) delegate through and fire *those* lazy
@@ -57,6 +68,18 @@
   }
   _def(globalThis, "__stdFreeze", { value: deepFreeze });
 
+  // The effective currency table (operator policy, else ISO 4217 defaults), built natively on
+  // first read and memoized here. Getter-only and non-configurable, so a handler can neither
+  // replace it nor shadow the bare `__currency_table` that `money.js` reads; building it costs
+  // ~150µs, which a request that never touches money no longer pays.
+  var currencyTable;
+  _def(globalThis, "__currency_table", {
+    get: function () {
+      if (currencyTable === undefined) currencyTable = __currencyBuild();
+      return currencyTable;
+    },
+  });
+
   // The lazy member set. Each unit maps 1+ `$std` member names to a build key the native
   // `__stdBuild` dispatches on; members of one unit share a single build + memo (e.g. `sys` builds
   // crypto/env/secrets together from one wrapper). Kept in lockstep with the engine's unit table
@@ -80,8 +103,8 @@
       if (built) return;
       // Native: parses+builds the unit's wrapper(s) and stashes `{ member: value, … }`.
       __stdBuild(unit.key);
-      var all = globalThis.__stdBuilt;
-      globalThis.__stdBuilt = undefined;
+      var all = stash;
+      stash = undefined;
       for (var i = 0; i < unit.members.length; i++) {
         cache[unit.members[i]] = deepFreeze(all[unit.members[i]]);
       }

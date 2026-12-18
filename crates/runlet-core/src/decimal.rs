@@ -15,6 +15,7 @@ use std::cmp::Ordering;
 use std::error::Error;
 use std::str::FromStr;
 
+use rquickjs::object::Property;
 use rquickjs::{Ctx, Function, Value as JsValue};
 use rust_decimal::{Decimal, RoundingStrategy};
 
@@ -43,7 +44,8 @@ pub(crate) fn register_native(qctx: &Ctx<'_>) -> Result<(), Box<dyn Error + Send
     )?
     .with_name("__decimal")?;
 
-    qctx.globals().set("__decimal", decimal_fn)?;
+    qctx.globals()
+        .prop("__decimal", Property::from(decimal_fn))?;
     Ok(())
 }
 

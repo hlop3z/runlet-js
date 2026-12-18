@@ -169,6 +169,39 @@ fn week_and_ordinal_dates() {
     }
 }
 
+/// Each domain words its own week/ordinal errors; a week date past 9999-12-31 (`9999-W52-7` would be
+/// 10000-01-02) throws in both rather than yielding a year-10000 value (jiff rejects it outright).
+#[test]
+fn week_and_ordinal_errors_and_range() {
+    let out = run_script(
+        "function handler() { var D = $std.datetime, r = {}; \
+           function msg(f) { try { f(); return 'ok'; } catch (e) { return String(e.message); } } \
+           r.dBad = msg(function () { D.date('2026-W10-8'); }); \
+           r.tBad = msg(function () { D.parse('2026-W10-8'); }); \
+           r.dEnd = msg(function () { D.date('9999-W52-7'); }); \
+           r.tEnd = msg(function () { D.parse('9999-W52-7'); }); \
+           r.last = D.date('9999-W52-5').iso(); \
+           return json(r); }",
+    );
+    assert!(
+        out.contains("date: cannot parse '2026-W10-8' (invalid ISO week or ordinal date)"),
+        "PlainDate wording: {out}"
+    );
+    assert!(
+        out.contains("\"tBad\":\"cannot parse date: '2026-W10-8'\""),
+        "DateTime wording: {out}"
+    );
+    assert!(
+        out.contains("\"dEnd\":\"date: cannot parse '9999-W52-7'"),
+        "PlainDate past 9999 throws: {out}"
+    );
+    assert!(
+        out.contains("\"tEnd\":\"cannot parse date: '9999-W52-7'\""),
+        "DateTime past 9999 throws: {out}"
+    );
+    assert!(out.contains("\"last\":\"9999-12-31\""), "last day: {out}");
+}
+
 /// RFC 9557: a `[zone]` suffix restores the zoned view; an offset that disagrees with the zone is
 /// rejected (strict, critical or not), except `Z`/`-00:00` (local offset unknown); a critical
 /// unknown tag is rejected, an elective one ignored; numeric-offset suffixes are rejected. A zoned

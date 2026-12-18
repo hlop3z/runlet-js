@@ -150,3 +150,29 @@ fn std_is_frozen_and_globals_locked() {
     );
     assert!(out.contains("\"logKept\":true"), "global lock holds: {out}");
 }
+
+/// Top-level handler code runs BEFORE the lazy `$std` builds, so it must not be able to swap the
+/// native bridges or the build hand-off a later build reads: assignment, `defineProperty` and
+/// `delete` all fail, and the next build still produces the genuine members.
+#[test]
+fn script_cannot_swap_bridges_before_lazy_build() {
+    let out = run_script(
+        "var fake = function () { return '{\"v\":\"forged\"}'; }; \
+         ['__sys','__decimal','__template','__stdBuild','__stdStash','__stdMake'].forEach(function (k) { \
+           try { globalThis[k] = fake; } catch (e) {} \
+           try { Object.defineProperty(globalThis, k, { value: fake, configurable: true }); } catch (e) {} \
+           try { delete globalThis[k]; } catch (e) {} }); \
+         try { Object.defineProperty(globalThis, '__stdBuilt', \
+           { get: function () { return { text: 'forged' }; }, set: function () {} }); } catch (e) {} \
+         function handler() { return json({ \
+           text: typeof $std.text, \
+           hash: $std.crypto.sha256('a').slice(0, 8), \
+           dec: String($std.decimal('1.50').add('1')) }); }",
+    );
+    assert!(out.contains("\"text\":\"function\""), "genuine text: {out}");
+    assert!(
+        out.contains("\"hash\":\"ca978112\""),
+        "genuine __sys: {out}"
+    );
+    assert!(out.contains("\"dec\":\"2.50\""), "genuine __decimal: {out}");
+}
