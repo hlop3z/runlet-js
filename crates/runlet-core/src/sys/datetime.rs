@@ -82,7 +82,8 @@ pub(super) fn datetime_dispatch(op: &str, payload: &Value) -> Result<Value, Stri
 
 /// Current wall-clock instant as epoch milliseconds. The **only** ambient-clock reader in this
 /// domain — removed (not stubbed) under `Profile::Deterministic`: the lazy `datetime` builder
-/// constructs the variant with `datetime.now` deleted (see `engine::build_unit_sources`).
+/// constructs the variant with `datetime.now` deleted (see `engine::build_unit_sources`), and the
+/// `__sys` bridge itself refuses the op under that profile (see `sys::dispatch`).
 fn now_millis() -> Result<i64, String> {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)

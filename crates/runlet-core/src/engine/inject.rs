@@ -259,10 +259,10 @@ pub(super) fn inject_lazy_std(
     qctx.globals()
         .set("__default_currency", params.default_currency.unwrap_or(""))?;
     inject_currency_table(qctx, params.currency_table)?;
-    sys::register_native(qctx, params.sys_config)?;
+    let deterministic = params.profile == Profile::Deterministic;
+    sys::register_native(qctx, params.sys_config, deterministic)?;
     template::register_native(qctx)?;
 
-    let deterministic = params.profile == Profile::Deterministic;
     let sys_post = match params.sys_config {
         Some(cfg) => sys::context_post_step(cfg)?,
         None => String::new(),
