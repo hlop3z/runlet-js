@@ -502,6 +502,12 @@ re-proposes them without knowing why they went.
   volatile data that belongs to the consumer's `Intl.NumberFormat`, and a shared `$` across 7
   currencies was ambiguous. `format()` is `"USD 21.49"`. Do not re-propose.
 - **`s3` capability** with a shared pinned resolver. Removed; it kept a credential in the box.
+- **`DateTime.is_weekend()`** (and earlier `PlainDate.is_weekend`). Removed 2026-12-17, proposed by
+  Claude. It took no arguments and hardcoded Sat/Sun, presenting one region's weekend as fact;
+  weekends are regional (CLDR weekData: Fri/Sat, Sunday-only, …) and that table is volatile data we
+  don't bake in. Use `is_business_day(cal)` with `cal.weekend`, or `weekday()`. The
+  business-calendar Sat/Sun *default* stays because it is overridable on the same call. Don't
+  re-add.
 
 ## Tech stack
 

@@ -178,7 +178,7 @@ ships none: pass your own **calendar** as the last argument, `{ weekend?, holida
 var D = $std.datetime;
 var fri = D.parse("2026-07-10T00:00:00Z"); // a Friday
 fri.add_business_days(1).weekday(); // 1 (the next Monday)
-fri.is_weekend(); // false
+fri.weekday(); // 5 (ISO: 1 = Monday … 7 = Sunday)
 fri.is_business_day(); // true
 
 // Holidays: strings or dates. Monday the 13th is off, so Friday + 1 lands on Tuesday.
@@ -210,7 +210,8 @@ The same three methods work on a date and on a `datetime`:
   previous one when `n < 0`: Saturday + 1 is Monday, Saturday − 1 is Friday.
 - `add_business_days(0)` returns the value **unchanged**, even on a weekend.
 - A holiday that falls on a weekend day changes nothing (it doesn't use up an extra day).
-- `is_weekend()` is always Saturday/Sunday; it ignores any calendar.
+- There is no `is_weekend()`: which days are the weekend depends on the region, so ask
+  `is_business_day(cal)` with your `cal.weekend`, or test `weekday()` yourself.
 - Rules and limits (each throws): `n` must be an integer with `|n| <= 100000`
   (`add_business_days: |n| exceeds 100000`); `weekend` holds 0–6 distinct values 1–7 (all seven
   throws: `business calendar: weekend cannot be all 7 days`); at most 10000 `holidays`, each a
@@ -397,7 +398,7 @@ return json({ due: d, local: d.in_zone("Asia/Tokyo") }, null);
   `day_of_year`, `iso_week`, `days_in_month`.
 - **Math:** `add({…})` / `sub({…})` (months/years clamp end-of-month; on a view, calendar units follow local time), `start_of/end_of("day|week|month|quarter|year")`,
   `add_business_days(n, cal?)`, `is_business_day(cal?)`, `business_days_between(o, cal?)` (also on
-  dates; `cal = { weekend?: [6, 7], holidays?: [...] }`), `is_weekend()`.
+  dates; `cal = { weekend?: [6, 7], holidays?: [...] }`).
 - **Compare:** `diff(o)` / `diff_in(o, unit)` / `diff_span(o, largest?)` (calendar, ISO 8601 `iso`), `cmp/eq/lt/lte/gt/gte`, `is_between(lo, hi)`.
 - **Dates:** `$std.datetime.date(x)` → `year/month/day/weekday/…`, `add/sub({years,months,weeks,days})`,
   `start_of/end_of("week|month|quarter|year")`, `cmp/eq/lt/…/is_between`, `diff_span(o, largest?)`, `diff_in(o, "days|weeks|months|years")`, `iso()`, `format(p)`;

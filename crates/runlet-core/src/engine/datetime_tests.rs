@@ -399,13 +399,18 @@ fn business_day_helpers() {
                const mon = fri.add_business_days(1); \
                const sat = $std.datetime.parse('2026-07-11T00:00:00Z'); \
                return json({ day: mon.day(), wd: mon.weekday(), \
-                 satWeekend: sat.is_weekend(), friBusiness: fri.is_business_day() }); }",
+                 noIsWeekend: typeof sat.is_weekend, satWd: sat.weekday(), \
+                 friBusiness: fri.is_business_day() }); }",
     );
     assert!(
         out.contains("\"day\":13") && out.contains("\"wd\":1"),
         "Fri + 1 business day = Mon 13th: {out}"
     );
-    assert!(out.contains("\"satWeekend\":true"), "{out}");
+    assert!(
+        out.contains("\"noIsWeekend\":\"undefined\""),
+        "is_weekend removed (regional, use is_business_day(cal)): {out}"
+    );
+    assert!(out.contains("\"satWd\":6"), "{out}");
     assert!(out.contains("\"friBusiness\":true"), "{out}");
 }
 
@@ -1249,7 +1254,7 @@ fn business_calendar_from_js() {
                              .business_days_between('2026-07-13T12:00:00Z'), \
              utcBetween: D.parse('2026-07-11T02:00:00Z').business_days_between(D.parse('2026-07-13T12:00:00Z')), \
              msBetween: D.parse('2026-07-06T00:00:00Z').business_days_between(Date.UTC(2026, 6, 13)), \
-             weekendStill: D.parse('2026-07-10T00:00:00Z').is_weekend() }); }",
+             noIsWeekend: typeof D.parse('2026-07-10T00:00:00Z').is_weekend }); }",
     );
     for expected in [
         "\"frisat\":\"2026-07-12\"",
@@ -1269,7 +1274,7 @@ fn business_calendar_from_js() {
         "\"zonedBetween\":1",
         "\"utcBetween\":0",
         "\"msBetween\":5",
-        "\"weekendStill\":false",
+        "\"noIsWeekend\":\"undefined\"",
     ] {
         assert!(out.contains(expected), "{expected}: {out}");
     }
