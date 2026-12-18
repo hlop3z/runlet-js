@@ -1,6 +1,4 @@
-// Function body, not a self-invoking IIFE: `MONEY_WRAPPER` (money.rs) wraps this file as
-// `(function (ISO4217_DEFAULTS) { ... })(<iso4217.json>);`, so the compiled-in defaults arrive as a
-// parameter and never become a script-visible global.
+// Function body, not a self-invoking IIFE: `MONEY_WRAPPER` (money.rs) wraps this file in one.
   // The exact-number engine (injected first). Money composes over it: every arithmetic op
   // runs through Decimal, and money ÷ money returns a bare Decimal ratio.
   var D = $std.decimal;
@@ -9,13 +7,14 @@
   // ---- ISO 4217 minor-unit exponents ------------------------------------
   // "Name the currency, get its decimal places." The table maps code -> exponent and is the
   // validation set: a code absent from it throws (unknown currency), never silently defaults.
-  // The host may override it per run via `globalThis.__currency_table` (a frozen object defined
-  // non-writable/non-configurable before the script runs, or null); otherwise the compiled-in
-  // ISO 4217 defaults (ISO4217_DEFAULTS) apply.
-  var TABLE = globalThis.__currency_table || ISO4217_DEFAULTS;
+  // The host always defines `globalThis.__currency_table` before the script runs: the effective
+  // table (operator policy, else the ISO 4217 defaults) as a frozen NULL-PROTOTYPE object on a
+  // non-writable/non-configurable global. Membership uses `in`, which a script cannot override,
+  // and the null prototype means `Object.prototype` pollution cannot add a code.
+  var TABLE = globalThis.__currency_table;
 
   function exponentOf(cur) {
-    if (!Object.prototype.hasOwnProperty.call(TABLE, cur)) {
+    if (!(cur in TABLE)) {
       throw new Error("unknown currency: " + cur);
     }
     return TABLE[cur];
