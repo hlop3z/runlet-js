@@ -14,6 +14,7 @@
 
 use std::error::Error;
 
+use minijinja::value::Serde;
 use minijinja::{
     AutoEscape, Environment, Error as MjError, ErrorKind, UndefinedBehavior, escape_formatter,
 };
@@ -128,7 +129,7 @@ fn render(source: &str, context_json: &str, opts_json: &str) -> Result<String, S
     } else {
         AutoEscape::None
     };
-    env.set_auto_escape_callback(move |_name| escape);
+    env.set_auto_escape_callback(move |_name| escape.clone());
     if !opts.missing.is_empty() {
         let placeholder = opts.missing;
         env.set_formatter(move |out, state, value| {
@@ -144,7 +145,9 @@ fn render(source: &str, context_json: &str, opts_json: &str) -> Result<String, S
     let template = env
         .template_from_str(source)
         .map_err(|err| err.to_string())?;
-    template.render(&context).map_err(|err| err.to_string())
+    template
+        .render(Serde(&context))
+        .map_err(|err| err.to_string())
 }
 
 /// Returns the top-level merge tags `source` references, sorted for deterministic order.
