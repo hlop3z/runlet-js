@@ -1,0 +1,13 @@
+# Weekly cargo dependency updates. Besides general hygiene, this is how a new IANA time zone
+# database reaches the binary: jiff bundles it via the `jiff-tzdb` crate, pinned in Cargo.lock,
+# so a tzdb release only lands after this PR is merged and the image is rebuilt.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # One PR for all semver-compatible bumps; major bumps still get their own PR.
+      cargo-minor-patch:
+        update-types: [minor, patch]
