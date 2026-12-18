@@ -54,10 +54,10 @@
   Dec.prototype.toJSON = function () { return this.v; };
 
   // Internal interop hooks the `list` verbs read (not author-facing, absent from base.d.ts):
-  // __order_key → an exact ordering value (the Decimal itself); __id_key → a canonical identity
-  // string for grouping/dedup/equality.
+  // __order_key → an exact ordering value (the Decimal itself); __id_key → the scale-free canonical
+  // string for grouping/dedup/equality, so 5, 5.0 and 5.00 (equal by cmp) share one identity.
   Dec.prototype.__order_key = function () { return this; };
-  Dec.prototype.__id_key = function () { return this.v; };
+  Dec.prototype.__id_key = function () { return call("normalize", this.v); };
 
   function make(value) {
     if (value instanceof Dec) return value;
