@@ -53,7 +53,7 @@ crossbeam-queue = "0.3"
 # cache — keeps the bytecode set memory-bounded across an effectively unbounded tenant/script
 # space. `sync` only (the engine runs on a blocking thread; no async cache needed).
 moka = { version = "0.12", default-features = false, features = ["sync"] }
-rquickjs = { version = "0.12", features = [
+rquickjs = { version = "0.15", features = [
     "classes",
     "properties",
     "rust-alloc",
