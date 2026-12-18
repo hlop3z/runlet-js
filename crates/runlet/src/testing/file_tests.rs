@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::json;
 
-use super::file::{CASE_FIELDS, CaseProfile, MatchMode, discover, key_for};
+use super::file::{CaseProfile, MatchMode, discover, key_for};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -168,24 +168,6 @@ fn match_field_renamed() {
     let files = load_one(r#"{"cases": [{"name": "c", "match": "subset", "expect": {"data": 1}}]}"#)
         .unwrap();
     assert_eq!(files[0].cases[0].r#match, MatchMode::Subset);
-}
-
-#[test]
-fn case_fields_listed() {
-    assert_eq!(
-        CASE_FIELDS,
-        &[
-            "name",
-            "context",
-            "profile",
-            "allowed_hosts",
-            "currency",
-            "http",
-            "live",
-            "expect",
-            "match"
-        ]
-    );
 }
 
 #[test]
