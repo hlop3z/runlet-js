@@ -218,7 +218,8 @@ The same three methods work on a date and on a `datetime`:
 - Rules and limits (each throws): `n` must be an integer with `|n| <= 100000`
   (`add_business_days: |n| exceeds 100000`); `weekend` holds 0–6 distinct values 1–7 (all seven
   throws: `business calendar: weekend cannot be all 7 days`); at most 10000 `holidays`, each a
-  `YYYY-MM-DD` date (a time throws); an unknown calendar key such as `holiday` throws.
+  calendar date: `YYYY-MM-DD`, `YYYYMMDD`, an ISO week date (`2026-W29-5`) or an ordinal date
+  (`2026-191`) (a time throws); an unknown calendar key such as `holiday` throws.
 - The math runs in Rust: adding steps day by day (bounded by the limits) and counting never
   walks the range, so even `0000-01-01` to `9999-12-31` is instant.
 

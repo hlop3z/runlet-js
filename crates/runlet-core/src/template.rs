@@ -17,6 +17,7 @@ use std::error::Error;
 use minijinja::{
     AutoEscape, Environment, Error as MjError, ErrorKind, UndefinedBehavior, escape_formatter,
 };
+use rquickjs::object::Property;
 use rquickjs::{Ctx, Function, Value as JsValue};
 use serde_json::Value as JsonValue;
 
@@ -44,7 +45,8 @@ pub(crate) fn register_native(qctx: &Ctx<'_>) -> Result<(), Box<dyn Error + Send
     )?
     .with_name("__template")?;
 
-    qctx.globals().set("__template", template_fn)?;
+    qctx.globals()
+        .prop("__template", Property::from(template_fn))?;
     Ok(())
 }
 

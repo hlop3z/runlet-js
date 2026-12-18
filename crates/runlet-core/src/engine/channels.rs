@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use rquickjs::object::Property;
 use rquickjs::{Ctx, Function, Value as JsValue};
 use serde_json::value::RawValue;
 
@@ -126,7 +127,7 @@ pub(super) fn inject_emit(
         }
     })?
     .with_name("__emit")?;
-    qctx.globals().set("__emit", emit_fn)?;
+    qctx.globals().prop("__emit", Property::from(emit_fn))?;
     // `emit(kind, v)` type-checks `kind`, stringifies `v`, and forwards both; a non-empty return
     // is an error the wrapper throws (the native side re-checks non-empty + the length bound). It is
     // defined on `$std` (like every built-in) and mirrored to the `emit` global by the projection.
@@ -196,7 +197,7 @@ pub(super) fn inject_log(
         },
     )?
     .with_name("__log")?;
-    qctx.globals().set("__log", log_fn)?;
+    qctx.globals().prop("__log", Property::from(log_fn))?;
     let wrapper: JsValue<'_> = qctx.eval(LOG_WRAPPER)?;
     drop(wrapper);
     Ok(())
@@ -376,7 +377,7 @@ fn inject_mux(
         },
     )?
     .with_name("__io")?;
-    qctx.globals().set("__io", io_fn)?;
+    qctx.globals().prop("__io", Property::from(io_fn))?;
     let wrapper: JsValue<'_> = qctx.eval(IO_WRAPPER)?;
     drop(wrapper);
     Ok(())

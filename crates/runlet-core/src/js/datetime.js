@@ -228,7 +228,8 @@
     return this.add({ days: to.diff_in(from, "days") });
   };
   // The receiver maps to its date in its view zone. `other` that already is a calendar date — a
-  // PlainDate or a date-only string ("YYYY-MM-DD" / "YYYYMMDD") — is used as that date directly:
+  // PlainDate or a date-only string ("YYYY-MM-DD" / "YYYYMMDD", or an ISO week / ordinal date such
+  // as "2026-W29-5" / "2026-191") — is used as that date directly:
   // read as an instant it would be UTC midnight, the day before west of UTC. A datetime, epoch ms
   // or date-time string maps to its date in the receiver's view zone.
   DateTime.prototype.business_days_between = function (other, cal) {

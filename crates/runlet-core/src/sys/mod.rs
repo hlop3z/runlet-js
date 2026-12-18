@@ -48,6 +48,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use rquickjs::object::Property;
 use rquickjs::{Ctx, Function, Object, Value as JsValue};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -134,7 +135,7 @@ pub(crate) fn register_native(
     )?
     .with_name("__sys")?;
 
-    qctx.globals().set("__sys", sys_fn)?;
+    qctx.globals().prop("__sys", Property::from(sys_fn))?;
     Ok(())
 }
 

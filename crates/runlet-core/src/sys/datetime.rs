@@ -120,7 +120,7 @@ fn parse_input(input: &Value) -> Result<(i64, Option<String>), String> {
 /// The accepted string profile, as anchored patterns over ASCII digits:
 /// - date — ISO 8601 complete calendar date, extended (`2026-07-10`) or basic (`20260710`); read
 ///   as midnight UTC (ISO week and ordinal dates are handled first, by
-///   `date::parse_week_or_ordinal`);
+///   `date::week_or_ordinal_date`);
 /// - extended date-time — RFC 3339 `date-time` (separator `T`/`t`/space, `Z`/`z`/`±HH:MM`), plus
 ///   ISO 8601's `,` decimal sign and `±HH` offset, plus RFC 9557 `[...]` suffixes;
 /// - basic date-time — ISO 8601 basic format throughout (`20260710T133000Z`, `±HHMM`/`±HH`).
@@ -168,7 +168,7 @@ fn profile_patterns() -> Option<&'static [Regex; 3]> {
 fn parse_date_str(text: &str) -> Result<(i64, Option<String>), String> {
     let cannot = || format!("cannot parse date: '{text}'");
     let trimmed = text.trim();
-    if let Some(parsed) = super::date::parse_week_or_ordinal(trimmed) {
+    if let Some(parsed) = super::date::week_or_ordinal_date(trimmed, cannot) {
         let ms = civil_ms(parsed?.to_datetime(Time::midnight()))?;
         return Ok((ms, None));
     }

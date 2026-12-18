@@ -95,10 +95,22 @@ fn looks_like_time_or_offset(rest: &str) -> bool {
 }
 
 /// Parses an ISO 8601 week date (`YYYY-Www-D` / `YYYYWwwD`) or ordinal date (`YYYY-DDD` /
-/// `YYYYDDD`) into its calendar date. `None` when `text` has neither shape (the caller goes on with
-/// its own patterns); `Some(Err)` when it has the shape but jiff rejects the week, weekday or day
-/// (week 53 and day 366 exist only in the years that have them). Shared by the `datetime` domain.
-pub(super) fn parse_week_or_ordinal(text: &str) -> Option<Result<Date, String>> {
+/// `YYYYDDD`) for the `date` domain. `None` when `text` has neither shape (the caller goes on with
+/// its own patterns); `Some(Err)` when it has the shape but names no date. jiff already rejects a
+/// week date past 9999-12-31 (`9999-W52-7`); `supported` keeps the year-range rule explicit anyway.
+fn parse_week_or_ordinal(text: &str) -> Option<Result<Date, String>> {
+    let invalid = || format!("date: cannot parse '{text}' (invalid ISO week or ordinal date)");
+    week_or_ordinal_date(text, invalid).map(|date| date.and_then(supported))
+}
+
+/// The shape match behind [`parse_week_or_ordinal`], shared with the `datetime` domain, which
+/// passes its own `invalid` wording. `None` = neither shape; `Some(Err(invalid()))` = the shape,
+/// but jiff rejects the week, weekday or day (week 53 and day 366 exist only in the years that
+/// have them). The date is not range-checked.
+pub(super) fn week_or_ordinal_date(
+    text: &str,
+    invalid: impl FnOnce() -> String,
+) -> Option<Result<Date, String>> {
     let bytes = text.as_bytes();
     // Digit groups: (year, week, weekday) for a week date, (year, day-of-year) for an ordinal.
     let (year_txt, week_txt, weekday_txt, day_txt) =
@@ -117,7 +129,6 @@ pub(super) fn parse_week_or_ordinal(text: &str) -> Option<Result<Date, String>> 
     if !all_digits {
         return None;
     }
-    let invalid = || format!("date: cannot parse '{text}' (invalid ISO week or ordinal date)");
     let date = if day_txt.is_empty() {
         week_date(year_txt, week_txt, weekday_txt)
     } else {

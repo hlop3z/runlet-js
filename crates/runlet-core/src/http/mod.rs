@@ -9,6 +9,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
+use rquickjs::object::Property;
 use rquickjs::{Ctx, Function, Value as JsValue};
 use serde::Serialize;
 
@@ -161,7 +162,7 @@ pub fn inject_http(
     )?
     .with_name("__http")?;
 
-    qctx.globals().set("__http", http_fn)?;
+    qctx.globals().prop("__http", Property::from(http_fn))?;
 
     let wrapper: JsValue<'_> = qctx.eval(HTTP_WRAPPER)?;
     drop(wrapper);

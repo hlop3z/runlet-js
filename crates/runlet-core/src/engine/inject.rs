@@ -9,6 +9,7 @@
 use std::error::Error as StdError;
 use std::sync::Arc;
 
+use rquickjs::object::Property;
 use rquickjs::{Context, Ctx, Function, Module, Runtime, Value as JsValue, WriteOptions};
 
 use super::classify::eval_surface_bytecode;
@@ -234,7 +235,7 @@ pub(super) fn inject_lazy_std(
     decimal::register_native(qctx)?;
     qctx.globals()
         .set("__default_currency", params.default_currency.unwrap_or(""))?;
-    money::define_currency_table(qctx, params.currency_table)?;
+    money::register_currency_table(qctx, params.currency_table)?;
     let deterministic = params.profile == Profile::Deterministic;
     sys::register_native(qctx, params.sys_config, deterministic)?;
     template::register_native(qctx)?;
@@ -255,8 +256,8 @@ pub(super) fn inject_lazy_std(
 
 /// Registers the native `__stdBuild(key)` the lazy accessors dispatch on. Each precomputed unit
 /// source, when eval'd, parses+executes the unit's wrapper IIFE(s) into a fresh scratch realm
-/// (`__stdMake`) and stashes the produced members on `globalThis.__stdBuilt` for the JS getter to
-/// read, deep-freeze, and memoize. A build failure surfaces as a thrown exception out of the getter.
+/// (`__stdMake`) and hands the produced members to the closure-private `__stdStash` sink for the JS
+/// getter to read, deep-freeze, and memoize. A build failure surfaces as a thrown exception out of the getter.
 fn register_std_builder(
     qctx: &Ctx<'_>,
     deterministic: bool,
@@ -266,7 +267,7 @@ fn register_std_builder(
     let sources = build_unit_sources(deterministic, sys_post);
     // Precompiled build-unit bytecode for this profile (empty when no surface ⇒ all source-parse).
     // A key present here loads bytecode; the rest (always `sys`, and every unit under the fallback)
-    // parse `sources`. Both produce the identical `globalThis.__stdBuilt` the JS getter reads.
+    // parse `sources`. Both produce the identical `__stdStash` hand-off the JS getter reads.
     let blobs = surface
         .map(|sf| sf.build_unit_blobs(deterministic))
         .unwrap_or_default();
@@ -283,7 +284,7 @@ fn register_std_builder(
         },
     )?
     .with_name("__stdBuild")?;
-    qctx.globals().set("__stdBuild", build)?;
+    qctx.globals().prop("__stdBuild", Property::from(build))?;
     Ok(())
 }
 
@@ -345,7 +346,7 @@ fn build_unit_sources(deterministic: bool, sys_post: &str) -> Vec<(&'static str,
 /// post-step) with `$std` lexically rebound to a fresh scratch realm whose prototype is the real
 /// `$std` (so dependency reads fire other lazy getters) and whose `members` have own writable slots
 /// (so the wrapper's `$std.<name> = X` self-write lands locally), then stash the produced members
-/// on `globalThis.__stdBuilt`.
+/// via `__stdStash`.
 fn shadow_src(members: &[&str], body: &str) -> String {
     let names = members
         .iter()
@@ -358,8 +359,8 @@ fn shadow_src(members: &[&str], body: &str) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "globalThis.__stdBuilt=(function(scratch){{(function($std){{{body}}})(scratch);\
-         return{{{returned}}};}})(__stdMake($std,[{names}]));"
+        "__stdStash((function(scratch){{(function($std){{{body}}})(scratch);\
+         return{{{returned}}};}})(__stdMake($std,[{names}])));"
     )
 }
 
