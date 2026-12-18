@@ -10,8 +10,10 @@
   // The host always defines `globalThis.__currency_table` before the script runs: the effective
   // table (operator policy, else the ISO 4217 defaults) as a frozen NULL-PROTOTYPE object on a
   // non-writable/non-configurable global. Membership uses `in`, which a script cannot override,
-  // and the null prototype means `Object.prototype` pollution cannot add a code.
-  var TABLE = globalThis.__currency_table;
+  // and the null prototype means `Object.prototype` pollution cannot add a code. Read by BARE
+  // identifier, never `globalThis.…`: this lazy build runs after user code, which can reassign the
+  // `globalThis` property to a fake object, but cannot shadow or rebind a non-configurable global.
+  var TABLE = __currency_table;
 
   function exponentOf(cur) {
     if (!(cur in TABLE)) {
@@ -24,7 +26,9 @@
   // Resolve currency: explicit arg -> config.currency / operator default (both fold into
   // __default_currency, injected by the host) -> else a plain-language error.
   function resolveCurrency(explicit, inherited) {
-    var cur = explicit || inherited || globalThis.__default_currency || "";
+    // Bare identifier (see TABLE); `typeof` keeps a script-deleted default a plain "no currency".
+    var fallback = typeof __default_currency === "string" ? __default_currency : "";
+    var cur = explicit || inherited || fallback;
     cur = String(cur).toUpperCase();
     if (!cur) {
       throw new Error(
