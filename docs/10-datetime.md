@@ -31,6 +31,7 @@ range), including the "no end date" sentinel `9999-12-31T23:59:59.999Z`.
 | Form | Standard | Examples |
 |---|---|---|
 | Date | ISO 8601 complete calendar date | `2026-07-10`, `20260710` (midnight UTC) |
+| Date | ISO 8601 week date / ordinal date | `2026-W28-5`, `2026W285`; `2026-191`, `2026191` (same day) |
 | Date-time | RFC 3339 | `2026-07-10T13:30:00Z`, `2026-07-10 13:30:00.25+05:30`, `…t…z` |
 | Date-time | ISO 8601 extended additions | `,` decimal sign `13:30:00,25Z`; hour-only offset `+02` |
 | Date-time | ISO 8601 basic format | `20260710T133000Z`, `20260710T153000+0200`, `…+02` |
@@ -41,8 +42,10 @@ Rules:
 - A date-time **must** carry an offset (`Z` or `±HH:MM`); without one the instant is ambiguous,
   so `2026-07-10T13:30:00` throws.
 - One format per string: mixing basic and extended (`2026-07-10T133000Z`) throws, as ISO 8601
-  requires. Reduced precision (`2026-07`, `13:30`), week dates (`2026-W28-5`), ordinal dates
-  (`2026-191`) and expanded years (`+002026-…`) throw.
+  requires. Reduced precision (`2026-07`, `13:30`), week/ordinal **date-times**
+  (`2026-W28-5T10:00:00Z`) and expanded years (`+002026-…`) throw.
+- Week and ordinal dates are read as their calendar day: week 53 and day 366 exist only in the
+  years that have them (`2020-W53-1` works, `2021-W53-1` throws). Output is always `YYYY-MM-DD`.
 - Fractions may have any number of digits; values are kept to the **millisecond** (finer digits
   truncate). A leap second `:60` reads as `:59`, as `java.time` and Temporal do.
 - RFC 9557 `[Zone]` suffix (extended format only): the value comes back as a **view** in that
@@ -324,7 +327,7 @@ Some things are a **day**, not a moment: a birthday, a due date, an invoice date
 
 ```js
 var D = $std.datetime;
-var d = D.date("2026-07-10"); // also "20260710" or { year: 2026, month: 7, day: 10 }
+var d = D.date("2026-07-10"); // also "20260710", "2026-W28-5", "2026-191" or { year: 2026, month: 7, day: 10 }
 d.weekday(); // 5 (Friday)
 D.date("2024-01-31").add({ months: 1 }).iso(); // "2024-02-29" (clamped to the month end)
 d.start_of("month").iso(); // "2026-07-01"   (week | month | quarter | year)
@@ -332,6 +335,10 @@ d.format("DD/MM/YYYY"); // "10/07/2026"
 d.lt("2026-07-11"); // true  (compare with a date or a date string)
 json({ due: d }, null); // { "due": "2026-07-10" }
 ```
+
+A date's identity (for `unique`, `group_by`, equality) is its canonical `YYYY-MM-DD` string, by
+design: two dates are the same exactly when their year, month and day match, as in ISO 8601 and
+Temporal's `PlainDate`. However it was written (`20260710`, `2026-W28-5`), it is the same day.
 
 - A date has the same readers as a `datetime` (`year`, `month`, `day`, `weekday`, `quarter`,
   `day_of_year`, `iso_week`, `days_in_month`) and `add`/`sub` with `years|months|weeks|days`.

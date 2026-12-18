@@ -108,7 +108,7 @@ New optional top-level key in `config.json`:
 
 ```json
 "currencies": { "add": { "XCG": 2 }, "allow":   ["USD", "EUR", "XCG"] }
-"currencies": { "add": { "XCG": 2 }, "disable": ["BGN"] }
+"currencies": { "add": { "XCG": 2 }, "disable": ["EUR"] }
 ```
 
 `allow` (whitelist mode) and `disable` (blacklist mode) are **mutually exclusive**: setting both
