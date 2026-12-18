@@ -60,7 +60,7 @@ rquickjs = { version = "0.12", features = [
     "parallel",
     "loader",
 ] }
-base64 = "0.22"
+base64 = "0.23"
 # Calendar/timezone math for the `datetime` value-util. `tzdb-bundle-always` compiles the full IANA
 # database in (the distroless image has no `/usr/share/zoneinfo`, and results must not depend on the
 # host's tzdata); the system/zoneinfo lookups are left off for the same reason. Replaced chrono +
