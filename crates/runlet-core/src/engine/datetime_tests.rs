@@ -90,8 +90,8 @@ fn locale_strings_are_not_guessed() {
 }
 
 /// The input profile: RFC 3339 (any of `T`/`t`/space, `Z`/`z`/offset, optional fraction), ISO 8601
-/// basic format and `,` decimal sign, and bare dates. Reduced precision, offset-less date-times,
-/// expanded years, week/ordinal dates and mixed basic/extended strings are rejected.
+/// basic format and `,` decimal sign, and bare dates (calendar, ISO week or ordinal). Reduced
+/// precision, offset-less date-times, expanded years and mixed basic/extended strings are rejected.
 #[test]
 fn parse_profile_rfc3339_and_iso8601() {
     let out = run_script(
@@ -124,13 +124,48 @@ fn parse_profile_rfc3339_and_iso8601() {
         "\"noOffset\":\"ERR\"",
         "\"expanded\":\"ERR\"",
         "\"badDate\":\"ERR\"",
-        "\"week\":\"ERR\"",
-        "\"ordinal\":\"ERR\"",
+        "\"week\":1783641600000",
+        "\"ordinal\":1783641600000",
         "\"mixedTime\":\"ERR\"",
         "\"mixedOffset\":\"ERR\"",
         "\"basicSuffix\":\"ERR\"",
     ] {
         assert!(out.contains(want), "missing {want}: {out}");
+    }
+}
+
+/// ISO 8601 week dates (`YYYY-Www-D`, `YYYYWwwD`) and ordinal dates (`YYYY-DDD`, `YYYYDDD`) parse to
+/// the same calendar date for `PlainDate` and `DateTime` (midnight UTC); week 53 and day 366 exist
+/// only in the years that have them, and out-of-range week/day numbers throw.
+#[test]
+fn week_and_ordinal_dates() {
+    let out = run_script(
+        "function handler() { var D = $std.datetime, r = {}; \
+           r.w = D.date('2026-W51-4').iso(); r.wb = D.date('2026W514').iso(); \
+           r.o = D.date('2026-351').iso(); r.ob = D.date('2026351').iso(); \
+           r.cal = D.date('20261217').iso(); \
+           r.w53 = D.date('2020-W53-1').iso(); r.leap = D.date('2024-366').iso(); \
+           r.dt = D.parse('2026-W51-4').iso(); \
+           ['2021-W53-1', '2025-366', '2026-W00-1', '2026-W10-8', '2026-000'].forEach(function (s) { \
+             try { D.date(s); r[s] = 'ok'; } catch (e) { r[s] = 'threw'; } }); \
+           return json(r); }",
+    );
+    for expected in [
+        "\"w\":\"2026-12-17\"",
+        "\"wb\":\"2026-12-17\"",
+        "\"o\":\"2026-12-17\"",
+        "\"ob\":\"2026-12-17\"",
+        "\"cal\":\"2026-12-17\"",
+        "\"w53\":\"2020-12-28\"",
+        "\"leap\":\"2024-12-31\"",
+        "\"dt\":\"2026-12-17T00:00:00Z\"",
+        "\"2021-W53-1\":\"threw\"",
+        "\"2025-366\":\"threw\"",
+        "\"2026-W00-1\":\"threw\"",
+        "\"2026-W10-8\":\"threw\"",
+        "\"2026-000\":\"threw\"",
+    ] {
+        assert!(out.contains(expected), "{expected}: {out}");
     }
 }
 

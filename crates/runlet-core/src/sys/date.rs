@@ -3,12 +3,13 @@
 //!
 //! A date is a year, month and day (ISO 8601 calendar date, Temporal `PlainDate`, SQL `DATE`). The
 //! wire form is always the canonical string `YYYY-MM-DD`, over the same years 0000..=9999 as the
-//! `datetime` domain. Input is `YYYY-MM-DD`, `YYYYMMDD` or `{year, month, day}`; anything carrying a
+//! `datetime` domain. Input is `YYYY-MM-DD`, `YYYYMMDD`, an ISO 8601 week date (`YYYY-Www-D`,
+//! `YYYYWwwD`) or ordinal date (`YYYY-DDD`, `YYYYDDD`), or `{year, month, day}`; anything carrying a
 //! time or offset is rejected so a date is never truncated silently. Calendar-boundary, quarter and
 //! zone math is shared with the `datetime` domain, not duplicated.
 
 use jiff::Span;
-use jiff::civil::{Date, Time};
+use jiff::civil::{Date, ISOWeekDate, Time, Weekday};
 use serde_json::Value;
 
 use super::datetime::{
@@ -93,10 +94,68 @@ fn looks_like_time_or_offset(rest: &str) -> bool {
     }
 }
 
-/// Parses a `YYYY-MM-DD` / `YYYYMMDD` string; jiff validates the calendar. Shared with the
+/// Parses an ISO 8601 week date (`YYYY-Www-D` / `YYYYWwwD`) or ordinal date (`YYYY-DDD` /
+/// `YYYYDDD`) into its calendar date. `None` when `text` has neither shape (the caller goes on with
+/// its own patterns); `Some(Err)` when it has the shape but jiff rejects the week, weekday or day
+/// (week 53 and day 366 exist only in the years that have them). Shared by the `datetime` domain.
+pub(super) fn parse_week_or_ordinal(text: &str) -> Option<Result<Date, String>> {
+    let bytes = text.as_bytes();
+    // Digit groups: (year, week, weekday) for a week date, (year, day-of-year) for an ordinal.
+    let (year_txt, week_txt, weekday_txt, day_txt) =
+        match (text.len(), bytes.get(4), bytes.get(5), bytes.get(8)) {
+            (10, Some(b'-'), Some(b'W'), Some(b'-')) => {
+                (text.get(0..4)?, text.get(6..8)?, text.get(9..10)?, "")
+            }
+            (8, Some(b'W'), _, _) => (text.get(0..4)?, text.get(5..7)?, text.get(7..8)?, ""),
+            (8, Some(b'-'), _, _) => (text.get(0..4)?, "", "", text.get(5..8)?),
+            (7, _, _, _) => (text.get(0..4)?, "", "", text.get(4..7)?),
+            _ => return None,
+        };
+    let all_digits = [year_txt, week_txt, weekday_txt, day_txt]
+        .iter()
+        .all(|part| part.bytes().all(|byte| byte.is_ascii_digit()));
+    if !all_digits {
+        return None;
+    }
+    let invalid = || format!("date: cannot parse '{text}' (invalid ISO week or ordinal date)");
+    let date = if day_txt.is_empty() {
+        week_date(year_txt, week_txt, weekday_txt)
+    } else {
+        ordinal_date(year_txt, day_txt)
+    };
+    Some(date.ok_or_else(invalid))
+}
+
+/// `YYYY`, `ww`, `D` digit groups → the calendar date of that ISO week date, if it exists.
+fn week_date(year_txt: &str, week_txt: &str, weekday_txt: &str) -> Option<Date> {
+    let weekday = Weekday::from_monday_one_offset(weekday_txt.parse::<i8>().ok()?).ok()?;
+    ISOWeekDate::new(
+        year_txt.parse::<i16>().ok()?,
+        week_txt.parse::<i8>().ok()?,
+        weekday,
+    )
+    .ok()
+    .map(ISOWeekDate::date)
+}
+
+/// `YYYY`, `DDD` digit groups → the calendar date of that ordinal date, if it exists.
+fn ordinal_date(year_txt: &str, day_txt: &str) -> Option<Date> {
+    Date::new(year_txt.parse::<i16>().ok()?, 1, 1)
+        .ok()?
+        .with()
+        .day_of_year(day_txt.parse::<i16>().ok()?)
+        .build()
+        .ok()
+}
+
+/// Parses a `YYYY-MM-DD` / `YYYYMMDD` string (or a week/ordinal date, see
+/// [`parse_week_or_ordinal`]); jiff validates the calendar. Shared with the
 /// `business` domain, which parses holidays with it.
 pub(super) fn parse_text(input: &str) -> Result<Date, String> {
     let text = input;
+    if let Some(parsed) = parse_week_or_ordinal(text) {
+        return parsed;
+    }
     let invalid = || format!("date: cannot parse '{input}' (expected YYYY-MM-DD)");
     let Some((year_txt, month_txt, day_txt)) = split_digits(text) else {
         // A valid date followed by a time or offset is a date-time, not a malformed date.
