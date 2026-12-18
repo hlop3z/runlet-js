@@ -13,51 +13,6 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
-/// The JSON field names a [`Case`] accepts (kept in step with the struct by the schema drift test).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the schema drift test reads it")
-)]
-pub(crate) const CASE_FIELDS: &[&str] = &[
-    "name",
-    "context",
-    "profile",
-    "allowed_hosts",
-    "currency",
-    "http",
-    "live",
-    "expect",
-    "match",
-];
-
-/// The JSON field names an [`Expect`] accepts.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the schema drift test reads it")
-)]
-pub(crate) const EXPECT_FIELDS: &[&str] = &["data", "error", "effects", "logs", "requests"];
-
-/// The JSON field names a [`Fixture`] accepts.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the schema drift test reads it")
-)]
-pub(crate) const FIXTURE_FIELDS: &[&str] = &["request", "response", "times"];
-
-/// The JSON field names a [`FixtureRequest`] accepts.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the schema drift test reads it")
-)]
-pub(crate) const REQUEST_FIELDS: &[&str] = &["method", "url", "body", "headers"];
-
-/// The JSON field names a [`FixtureResponse`] accepts.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the schema drift test reads it")
-)]
-pub(crate) const RESPONSE_FIELDS: &[&str] = &["status", "body"];
-
 /// One test file: a list of cases.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
