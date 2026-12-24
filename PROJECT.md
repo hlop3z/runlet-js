@@ -307,6 +307,14 @@ A gateway in front owns identity, authz, quota, billing and log routing.
 Current decisions come first. Reversed ones are kept as one-line history, so nobody
 re-proposes them without knowing why they went.
 
+### Open review
+
+- **Reassess the convenience value-utils (`text`, `list`, `dict`, `check`):** Review their
+  actual usage and maintenance/API cost before treating the full surface as permanent. Compare
+  the convenience of a consistent built-in API against native JavaScript alternatives. Keep
+  checksum validation (`check`) as a separate case: its small, stable algorithms may justify
+  shipping even with lower usage. This is a review item, not a decision to remove any utility.
+
 ### Scope and boundaries
 
 - **Box is driver-free and broker-free:** Build (delete) — the `fabricd` broker, `runlet-wire`,
