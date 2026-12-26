@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/hlop3z/runlet-js/container/test-file.schema.json",
+  "$id": "https://github.com/dufeut/runlet-js/container/test-file.schema.json",
   "title": "runlet test file",
   "description": "A `runlet test` file: tests/<key>.json holds the cases for the script registered under <key>. See docs/16-testing.md.",
   "type": "object",

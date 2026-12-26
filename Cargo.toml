@@ -15,7 +15,7 @@ version = "0.1.1"
 edition = "2024"
 rust-version = "1.92"
 license = "BSD-3-Clause"
-repository = "https://github.com/hlop3z/runlet-js"
+repository = "https://github.com/dufeut/runlet-js"
 keywords = ["quickjs", "javascript", "scripting", "rust"]
 categories = ["development-tools"]
 

@@ -9,8 +9,8 @@ This guide shows how to run **runlet** using Docker Compose.
 Download only the required runtime files:
 
 ```sh
-curl -O https://raw.githubusercontent.com/hlop3z/runlet-js/main/container/docker-compose.yml
-curl -O https://raw.githubusercontent.com/hlop3z/runlet-js/main/container/config.json
+curl -O https://raw.githubusercontent.com/dufeut/runlet-js/main/container/docker-compose.yml
+curl -O https://raw.githubusercontent.com/dufeut/runlet-js/main/container/config.json
 ```
 
 ---

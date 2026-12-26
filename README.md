@@ -7,12 +7,12 @@ Powered by QuickJS (via rquickjs), axum, and mimalloc.
 > 🧒 **New here?** Start with the friendly, beginner-first guide in **[`docs/`](docs/README.md)** —
 > it explains `http` and how to handle money/decimals in plain language.
 
-## [Docker](https://github.com/hlop3z/runlet-js/pkgs/container/runlet-js)
+## [Docker](https://github.com/dufeut/runlet-js/pkgs/container/runlet-js)
 
 - [Docker-Compose](container/)
 
 ```sh
-docker run --rm -it -p 4172:3000 ghcr.io/hlop3z/runlet-js:latest
+docker run --rm -it -p 4172:3000 ghcr.io/dufeut/runlet-js:latest
 ```
 
 ```sh

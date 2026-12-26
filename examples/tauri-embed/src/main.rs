@@ -125,7 +125,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 //  // Cargo.toml (src-tauri):
 //  //   [dependencies]
 //  //   tauri = { version = "2", features = [] }
-//  //   runlet-core = { git = "https://github.com/hlop3z/runlet-js", default-features = false }
+//  //   runlet-core = { git = "https://github.com/dufeut/runlet-js", default-features = false }
 //
 //  use runlet_core::LogicHost;
 //  use tauri::{Manager, State};
